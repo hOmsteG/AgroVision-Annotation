@@ -68,7 +68,7 @@ const trainingGrade = (() => {
     return feedback;
   }
 
-  function check(lesson, entry, roundTrip = {}) {
+  function check(lesson, entry) {
     const expected = [...lesson.expected, ...(lesson.referenceSeed || lesson.saveRoundTrip ? lesson.seed : [])];
     const polygons = entry.polygons;
     const feedback = [];
@@ -84,10 +84,8 @@ const trainingGrade = (() => {
     if (polygons.some((contour, index) => polygons.slice(0, index).some(other => geometry.interiorsOverlap(contour, other)))) {
       feedback.push("Исправь перекрытие контуров. Общие границы допустимы.");
     }
-    if (lesson.saveRoundTrip) {
-      if (!entry.no_visible_fields) feedback.push("Отметь, что на снимке нет видимых полей.");
-      if (roundTrip.saved !== fingerprint(entry)) feedback.push("Сохрани готовую разметку через «Сохранить JSON».");
-      else if (roundTrip.opened !== roundTrip.saved) feedback.push("Открой только что сохранённый JSON и подтверди замену.");
+    if ((lesson.noVisibleFields || lesson.saveRoundTrip) && !entry.no_visible_fields) {
+      feedback.push("Отметь, что на снимке нет видимых полей.");
     }
     if ((lesson.ready || lesson.saveRoundTrip) && !entry.reviewed) feedback.push("Проверь весь кадр и нажми «Разметка готова».");
     return { accepted: feedback.length === 0, feedback };

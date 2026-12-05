@@ -86,12 +86,38 @@ function prepareImport(groups, file) {
   return { group, annotations: normalize(group, bundle, false) };
 }
 
-function gradeLesson(course, lesson, entry, roundTrip) {
+function gradeLesson(course, lesson, entry) {
   let record;
   try {
     record = readAnnotations({ schema, package_id: course.id, images: [entry] }, course.id, new Set([lesson.id])).get(lesson.id);
   } catch { return { accepted: false, feedback: [`Заверши задание «${lesson.title}».`] }; }
-  return grade.check(lesson, record, roundTrip);
+  return grade.check(lesson, record);
+}
+
+function updateFeedback(group, previous, draft, edits) {
+  if (!Array.isArray(edits) || edits.length > group.images.length) throw new Problem(400, 'Проверь список снимков.');
+  const ids = new Set(group.images.map(item => item.id));
+  const scenes = new Map((previous?.images ?? []).map(item => [item.id, item]));
+  const original = new Map((draft?.images ?? []).map(item => [item.id, item]));
+  for (const edit of edits) {
+    if (!ids.delete(edit?.id)) throw new Problem(400, 'Проверь список снимков.');
+    const item = scenes.get(edit.id) ?? original.get(edit.id) ?? {
+      id: edit.id, reviewed: false, no_visible_fields: false, polygons: []
+    };
+    for (const key of ['review_marks', 'review_mark_widths', 'review_text_notes']) {
+      if (Object.hasOwn(edit, key)) item[key] = edit[key];
+    }
+    if (Object.hasOwn(edit, 'comment')) {
+      if (typeof edit.comment !== 'string' || edit.comment.length > 1000) throw new Problem(400, 'Замечание по снимку должно быть до 1000 символов.');
+      const note = edit.comment.trim();
+      delete item.feedback_note;
+      if (item.qa_review?.status === 'accepted') item.qa_review = { status: 'accepted', note };
+      else if (note) item.qa_review = { status: 'changes_requested', note };
+      else delete item.qa_review;
+    }
+    scenes.set(edit.id, item);
+  }
+  return normalize(group, annotationBundle(group, [...scenes.values()], true), true);
 }
 
 function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse,
@@ -108,16 +134,18 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   const { db } = store;
   const attempts = new Map();
   const canReview = user => user.role === 'admin' || user.role === 'reviewer';
+  const canEditFeedback = (user, row) => user.role === 'admin' && row.status === 'returned' && !row.rework_started;
   const getMeta = id => {
     if (!groupMeta.has(id)) throw new Problem(404, 'Группа не найдена.');
     return groupMeta.get(id);
   };
   const dataOf = group => JSON.parse(group.draft ?? 'null');
   const reviewOf = group => JSON.parse(group.review ?? 'null');
-  function getListItem(row) {
+  function getListItem(row, user) {
     const { name, images } = getMeta(row.id);
     return { id: row.id, name, status: row.status, updated: row.updated, size: images.length, practice: Boolean(row.practice),
-      range: `${images[0].id}–${images.at(-1).id}`, owner: row.owner_name, note: row.note };
+      range: `${images[0].id}–${images.at(-1).id}`, owner: row.owner_name, note: row.note,
+      canEditFeedback: canEditFeedback(user, row) };
   }
 
   function context(user, row, mode = '') {
@@ -141,7 +169,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       }
     }
     return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review || readOnly ? undefined : meta.draft },
-      annotations, revision: row.revision, review, readOnly, name: meta.name, status: row.status,
+      annotations, revision: row.revision, review, readOnly, canEditFeedback: canEditFeedback(user, row), name: meta.name, status: row.status,
       writable: !readOnly && (review || Boolean(own && ['working', 'returned'].includes(row.status))), note: row.note };
   }
 
@@ -194,14 +222,14 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       }
     }
     if (section === 'training' && method === 'POST' && user.role === 'annotator') {
-      const { entry, annotations, roundTrip } = await body(request);
+      const { entry, annotations } = await body(request);
       if (id) {
         const lesson = course.lessons.find(item => item.id === id);
         if (!lesson) throw new Problem(404, 'Задание не найдено.');
-        return json(response, gradeLesson(course, lesson, entry, roundTrip));
+        return json(response, gradeLesson(course, lesson, entry));
       }
       for (const lesson of course.lessons) {
-        const result = gradeLesson(course, lesson, annotations?.[lesson.id], roundTrip);
+        const result = gradeLesson(course, lesson, annotations?.[lesson.id]);
         if (!result.accepted) throw new Problem(400, `${lesson.title}. ${result.feedback[0]}`);
       }
       db.prepare('UPDATE users SET trained=1 WHERE id=?').run(user.id);
@@ -228,7 +256,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
           ? " WHERE g.status != 'available' ORDER BY g.status != 'submitted',g.updated DESC"
           : " WHERE g.status IN ('submitted','accepted') ORDER BY g.status != 'submitted',g.updated DESC")).all()
           : db.prepare(base + " WHERE g.status='available' OR (g.owner=? AND g.status IN ('working','submitted','returned')) ORDER BY g.status='available',g.id").all(user.id);
-        return json(response, rows.map(getListItem));
+        return json(response, rows.map(row => getListItem(row, user)));
       }
       if (id === 'import' && method === 'POST' && user.role === 'annotator' && user.trained) {
         const file = await body(request, 12 * 1024 * 1024);
@@ -258,8 +286,21 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         store.release(current, user, name);
         return json(response, {});
       }
+      if (action === 'feedback' && method === 'PATCH' && user.role === 'admin') {
+        if (!canEditFeedback(user, current)) throw new Problem(409, 'Группа закрыта для правки пометок.');
+        const { revision, images, note } = await body(request, 12 * 1024 * 1024);
+        if (revision !== current.revision) throw new Problem(409, 'Группа изменилась. Открой её заново.');
+        if (typeof note !== 'string' || note.length > 1000) throw new Problem(400, 'Общее замечание должно быть до 1000 символов.');
+        const prepared = updateFeedback(meta, reviewOf(current), dataOf(current), images);
+        const saved = store.writeFeedback(current, user, JSON.stringify(prepared), note.trim());
+        return json(response, { revision: saved.revision });
+      }
       const work = context(user, current);
       if (method === 'GET' && !action && (work.writable || work.readOnly || current.status === 'submitted')) {
+        if (work.writable && current.status === 'returned' && user.role === 'annotator') {
+          store.startRework(id, user.id);
+          return json(response, context(user, store.group(id)));
+        }
         if (work.review) {
           const rows = db.prepare('SELECT scene_id, sum(ms) AS ms FROM scene_work_time WHERE group_id=? AND owner=? GROUP BY scene_id').all(id, current.owner);
           work.sceneTime = Object.fromEntries(rows.map(row => [row.scene_id, row.ms]));
@@ -279,6 +320,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
           if (live.owner !== user.id || !['working', 'returned'].includes(live.status)) {
             throw new Problem(403, 'Группа закрыта для разметки.');
           }
+          if (live.status === 'returned' && frames.length) store.startRework(id, user.id);
           const put = db.prepare(`INSERT INTO scene_work_time(group_id,owner,scene_id,run,ms) VALUES(?,?,?,?,?)
             ON CONFLICT(group_id,owner,scene_id,run) DO UPDATE SET ms=max(ms,excluded.ms)`);
           for (const frame of frames) put.run(id, user.id, frame.id, run, frame.ms);

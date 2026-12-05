@@ -238,7 +238,7 @@ function start(catalog, role, training = null, web = null) {
   const groups = () => [...Array(Math.ceil(catalog.images.length / 10)).keys()].filter(slot => groupImages(slot).length);
   function groupImages(slot = group) {
     const images = catalog.images.slice(slot * 10, slot * 10 + 10);
-    return reviewing && !readOnly ? images.filter(item => state.has(item.id)) : images;
+    return reviewing && !web ? images.filter(item => state.has(item.id)) : images;
   }
   const activeId = () => groupImages()[index]?.id;
   const record = id => state.get(id) || modelDrafts.get(id) || training?.initial(id) || {
@@ -564,7 +564,21 @@ function start(catalog, role, training = null, web = null) {
     }
   }
 
+  let lastFeedback;
+  function refreshFeedbackPicker() {
+    const { id, review_marks: marks, review_text_notes: notes } = active();
+    if (lastFeedback && lastFeedback.id === id && lastFeedback.marks === marks && lastFeedback.notes === notes) return;
+    lastFeedback = { id, marks, notes };
+    const picker = $("feedbackItems");
+    picker.replaceChildren();
+    (marks ?? []).forEach((_, index) => option(picker, "mark:" + index, "Красная пометка " + (index + 1)));
+    (notes ?? []).forEach((note, index) => option(picker, "text:" + index, note.text));
+    picker.disabled = $("removeFeedbackItem").disabled = !picker.options.length;
+    $("replaceFeedbackText").disabled = !picker.value.startsWith("text:");
+  }
+
   function draw() {
+    if (web?.feedbackOnly) refreshFeedbackPicker();
     context.setTransform(canvas.width / size[0], 0, 0, canvas.height / size[1], 0, 0);
     context.clearRect(0, 0, ...size);
     const priorFeedback = web?.feedback?.get(activeId());
@@ -693,7 +707,7 @@ function start(catalog, role, training = null, web = null) {
       $("reviewDuration").hidden = false;
     }
     $("imageDetails").textContent = item?.series ? size.join(" × ") + " пикс. · " + item.series : "";
-    $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? "";
+    $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? active().feedback_note ?? "";
     refreshList(); draw();
     if (!item) return;
     const picture = new Image();
@@ -1299,7 +1313,7 @@ function start(catalog, role, training = null, web = null) {
     if (!canNavigate()) return;
     const entries = canReview ? [...state.values()] : groupImages().map(item => state.get(item.id)).filter(Boolean);
     if (!entries.length) { message("В этой группе пока нет разметки.", true); return; }
-    if (training && !training.exportStarted(entries)) return;
+    if (training) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(bundle(entries, canReview), null, 2)], { type: "application/json" }));
     const file = document.createElement("a");
     file.href = url;
@@ -1308,12 +1322,11 @@ function start(catalog, role, training = null, web = null) {
       : "agrovision" + pack + "_group_" + String(group + 1).padStart(2, "0") + ".json";
     document.body.append(file); file.click(); file.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (web?.browserDownload) training?.exportFinished(true);
     message(reviewing ? "Сохраняется файл проверки." : "Сохраняется разметка группы.");
   }
 
   async function importJson(input, expectingModelDraft = false) {
-    if (readOnly) return;
+    if (readOnly || training) return;
     const file = input.files[0];
     input.value = "";
     if (!file) return;
@@ -1352,7 +1365,6 @@ function start(catalog, role, training = null, web = null) {
       message(legacy ? "Контуры загружены. Проверь весь кадр: прежняя отметка сброшена."
         : "Загружено снимков: " + imported.size + ".");
       persist();
-      training?.imported(imported);
     } catch (error) { message(error.message, true); }
   }
   $("file").onchange = event => importJson(event.target);
@@ -1568,7 +1580,46 @@ function start(catalog, role, training = null, web = null) {
     }
     save(ready); refreshList();
   };
-  $("reviewNote").oninput = () => noteDrafts.set(activeId(), $("reviewNote").value);
+  $("reviewNote").oninput = () => {
+    const value = $("reviewNote").value;
+    noteDrafts.set(activeId(), value);
+    web?.setComment?.(activeId(), value);
+  };
+  if (web?.feedbackOnly) {
+    $("reviewVerdictActions").hidden = true;
+    $("feedbackEditControls").hidden = false;
+    $("feedbackItems").onchange = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      if (type === "text") $("reviewTextInput").value = active().review_text_notes[index].text;
+      $("replaceFeedbackText").disabled = type !== "text";
+    };
+    $("removeFeedbackItem").onclick = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      const entry = active();
+      const without = items => items?.filter((_, slot) => slot !== Number(index));
+      if (type === "mark") save({ ...entry, review_marks: without(entry.review_marks),
+        review_mark_widths: without(entry.review_mark_widths) });
+      if (type === "text") save({ ...entry, review_text_notes: without(entry.review_text_notes) });
+      draw();
+    };
+    $("replaceFeedbackText").onclick = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      const text = $("reviewTextInput").value.trim();
+      if (type !== "text" || !text) return;
+      const entry = active();
+      save({ ...entry, review_text_notes: entry.review_text_notes.map((note, slot) =>
+        slot === Number(index) ? { ...note, text } : note) });
+      draw();
+    };
+    $("clearFeedback").onclick = () => {
+      marking = false;
+      pendingReviewText = "";
+      save({ ...active(), review_marks: [], review_mark_widths: [], review_text_notes: [] });
+      $("reviewNote").value = "";
+      $("reviewNote").oninput();
+      draw();
+    };
+  }
   $("showReviewMarks").onchange = draw;
   $("markReview").onclick = () => {
     if (!canReview || !imageLoaded || !canNavigate()) return;
@@ -1611,10 +1662,9 @@ function start(catalog, role, training = null, web = null) {
   $("import").onclick = () => { if (canNavigate()) $("file").click(); };
   $("importModelDraft").onclick = () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); };
   window.annotationHasPendingWork = () => Boolean(suggestion || drawing.length || edit || drag || holeFor >= 0 ||
-    localSaveFailed || noteDrafts.size);
+    localSaveFailed || (!web?.feedbackOnly && noteDrafts.size));
   window.annotationExportFinished = (saved, cancelled) => {
     message(saved ? "JSON сохранён." : cancelled ? "Сохранение отменено." : "Не удалось сохранить JSON.", !saved && !cancelled);
-    training?.exportFinished(saved);
   };
   window.addEventListener("beforeunload", event => {
     if (window.annotationHasPendingWork()) {

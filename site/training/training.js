@@ -4,11 +4,10 @@ window.annotationTraining = (() => {
   const { id, lessons } = ANNOTATION_COURSE;
   const $ = name => document.getElementById(name);
   const storageKey = (window.agroWeb?.storagePrefix || "") + id + "-progress";
-  const savingLesson = lessons.find(lesson => lesson.saveRoundTrip).id;
   let progress;
   try { progress = JSON.parse(localStorage.getItem(storageKey)); } catch (_) { /* A new course can start without storage. */ }
-  progress = { passed: {}, roundTrip: {}, ...progress };
-  let api, current, pendingDownload;
+  progress = { passed: progress?.passed || {} };
+  let api, current;
 
   function saveProgress() {
     try { localStorage.setItem(storageKey, JSON.stringify(progress)); }
@@ -36,7 +35,6 @@ window.annotationTraining = (() => {
     $("courseProgress").max = lessons.length;
     $("courseProgress").value = count;
     $("courseCount").textContent = count === lessons.length ? "Курс пройден" : `Принято ${count} из ${lessons.length}`;
-    $("courseReport").disabled = count !== lessons.length || Boolean(pendingDownload);
     $("nextLesson").hidden = !progress.passed[current?.id] || current === lessons.at(-1);
   }
 
@@ -51,7 +49,7 @@ window.annotationTraining = (() => {
     }
     if (current !== lesson) {
       current = lesson;
-      $("lessonNumber").textContent = lesson.ready ? "Итоговое задание" : `Урок ${lessons.indexOf(lesson) + 1} из ${lessons.length - 1}`;
+      $("lessonNumber").textContent = lesson === lessons.at(-1) ? "Итоговое задание" : `Урок ${lessons.indexOf(lesson) + 1} из ${lessons.length - 1}`;
       $("lessonTitle").textContent = lesson.title;
       $("lessonTask").textContent = lesson.task;
       $("lessonInstructions").replaceChildren(...lesson.steps.map(step => element("li", step)));
@@ -71,7 +69,7 @@ window.annotationTraining = (() => {
     const checked = current;
     $("checkLesson").disabled = true;
     let result;
-    try { result = await window.agroWeb.checkLesson(checked.id, entry, progress.roundTrip); }
+    try { result = await window.agroWeb.checkLesson(checked.id, entry); }
     catch (error) { showResult("Проверка недоступна", [error.message], "retry"); return; }
     finally { $("checkLesson").disabled = false; }
     if (current !== checked || trainingGrade.fingerprint(entry) !== trainingGrade.fingerprint(api.read())) return;
@@ -110,12 +108,10 @@ window.annotationTraining = (() => {
     $("restartLesson").onclick = () => {
       if (!confirm("Начать этот урок заново? Контуры и отметка приёмки текущего снимка будут сброшены.")) return;
       delete progress.passed[current.id];
-      if (current.saveRoundTrip) progress.roundTrip = {};
       saveProgress();
       api.reset();
       showResult("Урок начат заново");
     };
-    $("courseReport").onclick = downloadReport;
   }
 
   function initial(sceneId) {
@@ -125,56 +121,8 @@ window.annotationTraining = (() => {
       reviewed: false, no_visible_fields: false };
   }
 
-  function exportStarted(entries) {
-    if (pendingDownload) return false;
-    const entry = entries.find(item => item.id === savingLesson && item.reviewed);
-    pendingDownload = { annotations: true, signature: entry && trainingGrade.fingerprint(entry) };
-    renderProgress();
-    return true;
-  }
-
-  function exportFinished(saved) {
-    const finished = pendingDownload;
-    pendingDownload = null;
-    if (finished?.annotations && finished.signature && saved) {
-      if (progress.roundTrip.saved !== finished.signature) progress.roundTrip = { saved: finished.signature };
-      saveProgress();
-    }
-    renderProgress();
-  }
-
-  function imported(entries) {
-    for (const [sceneId, restored] of entries) {
-      if (progress.passed[sceneId]?.signature !== trainingGrade.fingerprint(restored)) delete progress.passed[sceneId];
-    }
-    const entry = entries.get(savingLesson);
-    if (entry?.reviewed && progress.roundTrip.saved === trainingGrade.fingerprint(entry)) {
-      progress.roundTrip.opened = progress.roundTrip.saved;
-    }
-    saveProgress();
-    renderProgress();
-  }
-
-  function downloadReport() {
-    if (pendingDownload || !lessons.every(lesson => progress.passed[lesson.id])) return;
-    const report = { schema: "agrovision-annotation-training-report-v1", course: id, result: "passed",
-      lessons: lessons.map(lesson => ({ id: lesson.id, title: lesson.title, accepted_at: progress.passed[lesson.id].acceptedAt })) };
-    pendingDownload = { annotations: false };
-    renderProgress();
-    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "agrovision_training_result.json";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (window.agroWeb?.browserDownload) exportFinished(true);
-  }
-
   window.portalTrainingSnapshot = () => ({
     annotations: Object.fromEntries(lessons.map(lesson => [lesson.id, api.read(lesson.id)])),
-    roundTrip: progress.roundTrip,
   });
-  return { connect, initial, sceneChanged, exportStarted, exportFinished, imported };
+  return { connect, initial, sceneChanged };
 })();

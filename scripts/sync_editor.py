@@ -59,14 +59,14 @@ def sync(checkout, root):
         ('function start(catalog, role, training = null) {', 'function start(catalog, role, training = null, web = null) {'),
         ('const reviewing = role === "review";', 'const reviewing = role === "review";\n  const readOnly = Boolean(web?.readOnly);\n  const canReview = !readOnly && (reviewing || Boolean(web?.review));'),
         ('return reviewing ? images.filter(item => state.has(item.id)) : images;',
-         'return reviewing && !readOnly ? images.filter(item => state.has(item.id)) : images;'),
+         'return reviewing && !web ? images.filter(item => state.has(item.id)) : images;'),
         ('const storageKey = "agrovision-labels-" + catalog.id;',
          'const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;'),
         ('function persist() {\n    try {', 'function persist() {\n    if (readOnly) return;\n    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }\n    try {'),
         ('function save(entry) {\n', 'function save(entry) {\n    if (readOnly) return;\n'),
         ('$("feedback").hidden = reviewing || !(verdict || feedback);', '$("feedback").hidden = (reviewing && !readOnly) || !(verdict || feedback);'),
         ('async function importJson(input, expectingModelDraft = false) {\n',
-         'async function importJson(input, expectingModelDraft = false) {\n    if (readOnly) return;\n'),
+         'async function importJson(input, expectingModelDraft = false) {\n    if (readOnly || training) return;\n'),
         ('$("reviewPanel").hidden = !reviewing || !activeId();', '$("reviewPanel").hidden = !canReview || !activeId();'),
         ('$("reviewed").hidden = reviewing;', '$("reviewed").hidden = canReview;'),
         ('$("export").textContent = reviewing ? "Сохранить проверку"', '$("export").textContent = canReview ? "Сохранить проверку"'),
@@ -161,6 +161,46 @@ def sync(checkout, root):
     };
   }
   $("accept").onclick = () => review("accepted");'''),
+        ('  $("reviewNote").oninput = () => noteDrafts.set(activeId(), $("reviewNote").value);', '''  $("reviewNote").oninput = () => {
+    const value = $("reviewNote").value;
+    noteDrafts.set(activeId(), value);
+    web?.setComment?.(activeId(), value);
+  };
+  if (web?.feedbackOnly) {
+    $("reviewVerdictActions").hidden = true;
+    $("feedbackEditControls").hidden = false;
+    $("feedbackItems").onchange = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      if (type === "text") $("reviewTextInput").value = active().review_text_notes[index].text;
+      $("replaceFeedbackText").disabled = type !== "text";
+    };
+    $("removeFeedbackItem").onclick = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      const entry = active();
+      const without = items => items?.filter((_, slot) => slot !== Number(index));
+      if (type === "mark") save({ ...entry, review_marks: without(entry.review_marks),
+        review_mark_widths: without(entry.review_mark_widths) });
+      if (type === "text") save({ ...entry, review_text_notes: without(entry.review_text_notes) });
+      draw();
+    };
+    $("replaceFeedbackText").onclick = () => {
+      const [type, index] = $("feedbackItems").value.split(":");
+      const text = $("reviewTextInput").value.trim();
+      if (type !== "text" || !text) return;
+      const entry = active();
+      save({ ...entry, review_text_notes: entry.review_text_notes.map((note, slot) =>
+        slot === Number(index) ? { ...note, text } : note) });
+      draw();
+    };
+    $("clearFeedback").onclick = () => {
+      marking = false;
+      pendingReviewText = "";
+      save({ ...active(), review_marks: [], review_mark_widths: [], review_text_notes: [] });
+      $("reviewNote").value = "";
+      $("reviewNote").oninput();
+      draw();
+    };
+  }'''),
         ('''  const markerTool = () => holeFor < 0 && ($("kind").value === "road" ||
     ($("kind").value === "water" && $("tool").value === "marker"));''',
          '  const markerTool = () => holeFor < 0 && isMarkerLabel($("kind").value) && $("tool").value === "marker";'),
@@ -207,6 +247,23 @@ def sync(checkout, root):
     pendingReviewText = "";
     if ($("reviewTextInput")) $("reviewTextInput").value = "";
     interactions?.reset();'''),
+        ('    $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? "";',
+         '    $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? active().feedback_note ?? "";'),
+        ('  function draw() {', '''  let lastFeedback;
+  function refreshFeedbackPicker() {
+    const { id, review_marks: marks, review_text_notes: notes } = active();
+    if (lastFeedback && lastFeedback.id === id && lastFeedback.marks === marks && lastFeedback.notes === notes) return;
+    lastFeedback = { id, marks, notes };
+    const picker = $("feedbackItems");
+    picker.replaceChildren();
+    (marks ?? []).forEach((_, index) => option(picker, "mark:" + index, "Красная пометка " + (index + 1)));
+    (notes ?? []).forEach((note, index) => option(picker, "text:" + index, note.text));
+    picker.disabled = $("removeFeedbackItem").disabled = !picker.options.length;
+    $("replaceFeedbackText").disabled = !picker.value.startsWith("text:");
+  }
+
+  function draw() {
+    if (web?.feedbackOnly) refreshFeedbackPicker();'''),
         ('      imageLoaded = true;\n      draw();', '      imageLoaded = true;\n      web?.trackScene?.(item.id);\n      draw();'),
         ('    $("imageDetails").textContent = item?.series', '''    if ($("reviewDuration") && web?.review) {
       const ms = web.sceneTime?.[item?.id];
@@ -222,6 +279,7 @@ def sync(checkout, root):
       return;
     }
     if (event.key === "Escape" && (suggestion'''),
+        ('localSaveFailed || noteDrafts.size);', 'localSaveFailed || (!web?.feedbackOnly && noteDrafts.size));'),
         ('  function selectVertex(point, insert,', '''  function contourMenu(event) {
     if (!imageLoaded || original || reviewing || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
     const at = event ? hitContour(canvasPoint(event)) : selected;
@@ -285,8 +343,9 @@ def sync(checkout, root):
         ('const entries = reviewing ? [...state.values()] : groupImages()', 'const entries = canReview ? [...state.values()] : groupImages()'),
         ('JSON.stringify(bundle(entries, reviewing), null, 2)', 'JSON.stringify(bundle(entries, canReview), null, 2)'),
         (' : reviewing ? "agrovision_review"', ' : canReview ? "agrovision_review"'),
-        ('setTimeout(() => URL.revokeObjectURL(url), 1000);\n    message(reviewing ?',
-         'setTimeout(() => URL.revokeObjectURL(url), 1000);\n    if (web?.browserDownload) training?.exportFinished(true);\n    message(reviewing ?'),
+        ('    if (training && !training.exportStarted(entries)) return;', '    if (training) return;'),
+        ('      training?.imported(imported);\n', ''),
+        ('    training?.exportFinished(saved);\n', ''),
         ('if (data.workflow !== "independent_review") delete entry.qa_review;',
          'if (web?.save || data.workflow !== "independent_review") delete entry.qa_review;'),
         ('    document.title = "AgroVision · Проверка разметки";\n    $("pageTitle").textContent = "Проверка разметки";',
@@ -318,14 +377,21 @@ def sync(checkout, root):
           <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">
           <div class="row"><button id="placeReviewText" aria-pressed="false">Поставить текст</button>
             <button id="undoReviewText">Убрать последний текст</button></div>
+          <div class="stack" id="feedbackEditControls" hidden>
+            <label for="feedbackItems">Пометки на снимке</label><select id="feedbackItems"></select>
+            <div class="row"><button id="removeFeedbackItem">Удалить выбранную</button>
+              <button id="replaceFeedbackText">Заменить текст выбранной</button></div>
+            <button id="clearFeedback">Очистить пометки и замечание снимка</button>
+          </div>
           <label for="reviewNote">Замечание по снимку</label>'''),
+        ('          <div class="row"><button id="accept"', '          <div class="row" id="reviewVerdictActions"><button id="accept"'),
     ])
     write(target / 'index.html', editor_controls(outer, ''))
 
     with TemporaryDirectory() as directory:
         stage_data(Path(directory))
         shutil.copytree(Path(directory) / 'data', training, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('manifest.json', 'annotation.js', 'vendor', 'geometry.js', 'regions.js', 'Разметка.html'))
+                        ignore=shutil.ignore_patterns('manifest.json', 'annotation.js', 'vendor', 'geometry.js', 'regions.js', 'Разметка.html', 'training.js'))
         html = (Path(directory) / 'data/Разметка.html').read_text(encoding='utf-8')
         html = change(html, [(f'src="{name}"', f'src="../editor/{name}"') for name in
                              ('vendor/polygon-clipping.umd.min.js', 'geometry.js', 'regions.js', 'annotation.js')]
@@ -333,37 +399,42 @@ def sync(checkout, root):
         html = change(html, [('Выбери 100%, 150% или 200%.', 'Выбери масштаб от 100% до 500%.'),
                              ('Нажатие на строку подсвечивает объект на снимке.', 'Нажатие на строку подсвечивает объект на снимке. Правый клик по контуру открывает меню выбора, правки, просвета и удаления.'),
                              ('Для дороги маркер включается автоматически, для воды его можно выбрать.', 'Для дороги маркер включается автоматически, для воды его можно выбрать. Если удобнее обвести дорогу или реку по границе, переключись на «Точки» и замкни контур.')])
+        html = change(html, [
+            ('<summary>Завершение, файлы и проверка</summary>', '<summary>Завершение и проверка</summary>'),
+            ('<div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>',
+             '<div hidden><button id="import"></button><button id="export"></button></div>'),
+            ('<dt>Пометки проверяющего</dt><dd>В рабочем наборе красные отметки появляются после открытия JSON с проверкой. Галочка показывает или скрывает их. В «Проверка.exe» проверяющий может поставить или убрать пометку, принять снимок или вернуть его с замечанием, затем сохранить проверку.</dd>',
+             '<dt>Пометки проверяющего</dt><dd>После возврата группы на доработку замечания видны на странице снимка. Галочка показывает или скрывает пометки на карте.</dd>'),
+        ])
+        removed = ('id="courseReport"', '<dt>Сохранить JSON</dt>', '<dt>Открыть JSON</dt>',
+                   '<dt>Загрузить черновик модели</dt>', '<dt>Сохранить итог</dt>')
+        html = ''.join(line for line in html.splitlines(keepends=True) if not any(item in line for item in removed))
         write(training / 'index.html', editor_controls(html, '../editor/'))
-    training_js = (training / 'training.js').read_text(encoding='utf-8')
-    training_js = change(training_js, [
-        ('const storageKey = id + "-progress";', 'const storageKey = (window.agroWeb?.storagePrefix || "") + id + "-progress";'),
-        ('return { connect, initial, sceneChanged, exportStarted, exportFinished, imported };', '''window.portalTrainingSnapshot = () => ({
-    annotations: Object.fromEntries(lessons.map(lesson => [lesson.id, api.read(lesson.id)])),
-    roundTrip: progress.roundTrip,
-  });
-  return { connect, initial, sceneChanged, exportStarted, exportFinished, imported };'''),
-        ('    setTimeout(() => URL.revokeObjectURL(url), 1000);',
-         '    setTimeout(() => URL.revokeObjectURL(url), 1000);\n    if (window.agroWeb?.browserDownload) exportFinished(true);'),
-        ('function checkLesson() {', 'async function checkLesson() {'),
-        ('const result = trainingGrade.check(current, entry, progress.roundTrip);', '''const checked = current;
-    $("checkLesson").disabled = true;
-    let result;
-    try { result = await window.agroWeb.checkLesson(checked.id, entry, progress.roundTrip); }
-    catch (error) { showResult("Проверка недоступна", [error.message], "retry"); return; }
-    finally { $("checkLesson").disabled = false; }
-    if (current !== checked || trainingGrade.fingerprint(entry) !== trainingGrade.fingerprint(api.read())) return;'''),
-    ])
-    write(training / 'training.js', training_js)
     guard = training / 'grade.js'
     checker = guard.read_text(encoding='utf-8').replace('require("../', 'require("../site/editor/')
+    checker = change(checker, [
+        ('function check(lesson, entry, roundTrip = {})', 'function check(lesson, entry)'),
+        ('''    if (lesson.saveRoundTrip) {
+      if (!entry.no_visible_fields) feedback.push("Отметь, что на снимке нет видимых полей.");
+      if (roundTrip.saved !== fingerprint(entry)) feedback.push("Сохрани готовую разметку через «Сохранить JSON».");
+      else if (roundTrip.opened !== roundTrip.saved) feedback.push("Открой только что сохранённый JSON и подтверди замену.");
+    }''', '''    if ((lesson.noVisibleFields || lesson.saveRoundTrip) && !entry.no_visible_fields) {
+      feedback.push("Отметь, что на снимке нет видимых полей.");
+    }'''),
+    ])
     write(root / 'server/grade.cjs', checker)
     fingerprint = checker.split('  function fingerprint(entry) {', 1)[1].split('\n  }', 1)[0]
     write(guard, 'const trainingGrade = { fingerprint(entry) {' + fingerprint + '\n} };\n')
     course_source = editor / 'training/course.json'
     private_runtime = root / 'runtime'
     private_runtime.mkdir(exist_ok=True)
-    shutil.copyfile(course_source, private_runtime / 'course.json')
     course = json.loads(course_source.read_text(encoding='utf-8'))
+    scene_without_fields = next(lesson for lesson in course['lessons'] if lesson['id'] == 'T06')
+    scene_without_fields.pop('saveRoundTrip', None)
+    scene_without_fields.update(title='Снимок без видимых полей',
+                                task='Проверь весь снимок и отметь, что на нём нет видимых полей.',
+                                steps=scene_without_fields['steps'][:2], ready=True, referenceSeed=True, noVisibleFields=True)
+    write(private_runtime / 'course.json', json.dumps(course, ensure_ascii=False, indent=2) + '\n')
     for lesson in course['lessons']:
         lesson.pop('expected')
     write(training / 'course.js', 'const ANNOTATION_COURSE = ' + json.dumps(course, ensure_ascii=False) + ';\n')

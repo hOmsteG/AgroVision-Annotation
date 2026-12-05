@@ -151,9 +151,15 @@
           <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">
           <div class="row"><button id="placeReviewText" aria-pressed="false">Поставить текст</button>
             <button id="undoReviewText">Убрать последний текст</button></div>
+          <div class="stack" id="feedbackEditControls" hidden>
+            <label for="feedbackItems">Пометки на снимке</label><select id="feedbackItems"></select>
+            <div class="row"><button id="removeFeedbackItem">Удалить выбранную</button>
+              <button id="replaceFeedbackText">Заменить текст выбранной</button></div>
+            <button id="clearFeedback">Очистить пометки и замечание снимка</button>
+          </div>
           <label for="reviewNote">Замечание по снимку</label>
           <textarea id="reviewNote" rows="2" maxlength="1000"></textarea>
-          <div class="row"><button id="accept" class="primary">Принять снимок</button><button id="returnReview">На доработку</button></div>
+          <div class="row" id="reviewVerdictActions"><button id="accept" class="primary">Принять снимок</button><button id="returnReview">На доработку</button></div>
         </div>
         <p class="hint" id="progress"></p>
         <div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>

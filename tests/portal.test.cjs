@@ -90,19 +90,29 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       revision: review.revision, annotations: reviewed, verdict: 'accepted' }, status: 400 });
     await call('groups/01-01/review', { token: supervisor, method: 'PUT', body: {
       revision: review.revision, annotations: reviewed, verdict: 'returned', note: 'Проверь угол.' } });
+    const editable = await call('groups/01-01', { token: admin });
+    assert.equal(editable.canEditFeedback, true);
+    const feedback = { revision: editable.revision, note: '', images: [{ id: 'S001', review_marks: [], review_mark_widths: [],
+      review_text_notes: reviewed.images[0].review_text_notes, comment: 'Уточни границу.', polygons: [] }] };
+    await call('groups/01-01/feedback', { token: supervisor, method: 'PATCH', body: feedback, status: 403 });
+    await call('groups/01-01/feedback', { token: admin, method: 'PATCH', body: feedback });
+    await call('groups/01-01/feedback', { token: admin, method: 'PATCH', body: feedback, status: 409 });
     const rework = await call('groups/01-01', { token: worker });
     assert.equal(rework.status, 'returned');
-    assert.equal(rework.annotations.images[0].feedback_note, 'Проверь угол.');
-    assert.deepEqual(rework.annotations.images[0].review_mark_widths, [2]);
+    assert.equal(rework.annotations.images[0].feedback_note, 'Уточни границу.');
+    assert.deepEqual(rework.annotations.images[0].review_mark_widths, []);
+    assert.deepEqual(rework.annotations.images[0].review_marks, []);
     assert.deepEqual(rework.annotations.images[0].review_text_notes, reviewed.images[0].review_text_notes);
     assert.equal(rework.sceneTime, undefined);
     assert.deepEqual(rework.annotations.images[0].polygons[0].points[1], [185, 12]);
     const returnedView = await call('groups/01-01', { token: admin });
     assert.equal(returnedView.readOnly, true);
+    assert.equal(returnedView.canEditFeedback, false);
     assert.equal(returnedView.sceneTime, undefined);
     assert.equal(returnedView.writable, false);
-    assert.equal(returnedView.note, 'Проверь угол.');
-    assert.deepEqual(returnedView.annotations, { ...reviewed, workflow: 'independent_review' });
+    assert.equal(returnedView.note, '');
+    assert.deepEqual(returnedView.annotations.images[0].polygons, reviewed.images[0].polygons);
+    await call('groups/01-01/feedback', { token: admin, method: 'PATCH', body: { ...feedback, revision: returnedView.revision }, status: 409 });
     for (const action of ['draft', 'submit', 'review']) await call('groups/01-01/' + action, { token: admin, method: 'PUT', status: 403 });
     await call('groups/01-01', { token: second, status: 403 });
     await call('groups/01-01/time', { token: worker, method: 'POST', body: {

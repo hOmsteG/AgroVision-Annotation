@@ -173,6 +173,7 @@ function showGroups(groups) {
     const actions = [status];
     if (user.role === 'admin' && ['returned', 'accepted'].includes(group.status)) {
       actions.push(button('Посмотреть', () => openGroupView(group.id)));
+      if (group.canEditFeedback) actions.push(button('Править пометки', () => openGroupView(group.id, true)));
     }
     if (group.status === 'accepted' && !group.practice) {
       actions.push(button('Выгрузить JSON', async () => download(await send('/api/exports/' + group.id, 'GET', undefined, true), 'agrovision_review_' + group.id + '.json')));
@@ -252,17 +253,46 @@ function envelope(mainTitle, framePath, actions) {
   return frame;
 }
 
-async function openGroupView(id) {
+async function openGroupView(id, editFeedback = false) {
   const context = navigation;
   const info = await send('/api/groups/' + id);
   if (context !== navigation) return;
   if (!info.readOnly) throw new Error('Статус группы изменился. Обнови список.');
+  if (editFeedback && !info.canEditFeedback) throw new Error('Группа закрыта для правки пометок.');
   const actions = [node('span', stateNames[info.status], 'tag ' + info.status), button('К списку', () => go('groups'))];
-  if (info.note) actions.push(node('small', info.note));
-  window.agroEditor = { catalog: info.catalog, annotations: info.annotations, readOnly: true,
+  const project = { catalog: info.catalog, annotations: info.annotations, readOnly: !editFeedback,
+    feedbackOnly: editFeedback,
     image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)) };
-  editor = { leave() {}, changed: () => false };
-  envelope(info.name + ' · Только просмотр', 'editor/index.html', actions);
+  let dirty = false;
+  const comments = new Map();
+  if (editFeedback) {
+    const note = document.createElement('textarea');
+    note.value = info.note;
+    note.maxLength = 1000;
+    note.placeholder = 'Общее замечание к группе';
+    note.setAttribute('aria-label', 'Общее замечание к группе');
+    project.save = note.oninput = () => { dirty = true; };
+    project.setComment = (id, value) => { comments.set(id, value); dirty = true; };
+    actions.push(note, button('Сохранить пометки', async () => {
+      const snapshot = project.collect?.();
+      if (!snapshot) throw new Error('Дождись открытия снимков.');
+      const images = new Map(snapshot.images.map(({ id, review_marks, review_mark_widths, review_text_notes }) =>
+        [id, { id, review_marks, review_mark_widths, review_text_notes }]));
+      for (const [id, comment] of comments) images.set(id, { ...images.get(id), id, comment });
+      await send('/api/groups/' + id + '/feedback', 'PATCH', {
+        revision: info.revision, images: [...images.values()], note: note.value
+      });
+      dirty = false;
+      await go('groups');
+      notice('Пометки сохранены.');
+    }, true));
+  } else if (info.note) actions.push(node('small', info.note));
+  window.agroEditor = project;
+  editor = {
+    leave() { if (dirty && !confirm('Закрыть правку пометок без сохранения?')) throw new Error('Пометки ещё не сохранены.'); },
+    changed: () => dirty
+  };
+  envelope(info.name + (editFeedback ? ' · Правка пометок' : ' · Только просмотр'), 'editor/index.html', actions);
 }
 
 async function openEditor(id) {
@@ -355,7 +385,7 @@ async function openEditor(id) {
 
 function showTraining() {
   window.agroTrainingPrefix = 'web-course/' + user.id + '/';
-  window.agroCheckLesson = (id, entry, roundTrip) => send('/api/training/' + id, 'POST', { entry, roundTrip });
+  window.agroCheckLesson = (id, entry) => send('/api/training/' + id, 'POST', { entry });
   const frame = envelope('Обучение разметчиков', 'training/index.html', [
     user.trained ? node('span', 'Курс зачтён', 'tag') : button('Зачесть курс', async () => {
       const snapshot = frame.contentWindow.portalTrainingSnapshot?.();

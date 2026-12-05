@@ -31,7 +31,8 @@ function openStore(path, catalog) {
     CREATE TABLE IF NOT EXISTS groups (
       id TEXT PRIMARY KEY, owner INTEGER REFERENCES users, status TEXT NOT NULL DEFAULT 'available',
       revision INTEGER NOT NULL DEFAULT 0, draft TEXT, review TEXT, note TEXT NOT NULL DEFAULT '', updated INTEGER,
-      past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1))
+      past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1)),
+      rework_started INTEGER NOT NULL DEFAULT 0 CHECK (rework_started IN (0,1))
     );
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY, group_id TEXT REFERENCES groups, actor INTEGER REFERENCES users,
@@ -59,6 +60,12 @@ function openStore(path, catalog) {
     if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'past_submission')) {
       db.exec(`ALTER TABLE groups ADD COLUMN past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1));
         DROP INDEX IF EXISTS one_active_group;`);
+    }
+    if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'rework_started')) {
+      db.exec(`ALTER TABLE groups ADD COLUMN rework_started INTEGER NOT NULL DEFAULT 0 CHECK (rework_started IN (0,1));
+        UPDATE groups SET rework_started=1 WHERE status='returned' AND owner IN (
+          SELECT id FROM users WHERE trained=1 AND change_password=0
+        );`);
     }
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS one_active_group ON groups(owner)
       WHERE past_submission=0 AND status IN ('working','submitted','returned');`);
@@ -180,8 +187,9 @@ function openStore(path, catalog) {
   function writeGroup(current, actor, change) {
     return transaction(() => {
       const { status = current.status, draft = current.draft, review = current.review, note = current.note, kind } = change;
-      const result = db.prepare('UPDATE groups SET status=?, draft=?, review=?, note=?, revision=revision+1, updated=? WHERE id=? AND revision=?')
-        .run(status, draft, review, note, Date.now(), current.id, current.revision);
+      const result = db.prepare(`UPDATE groups SET status=?, draft=?, review=?, note=?, revision=revision+1, updated=?,
+        rework_started=CASE WHEN ?='returned' THEN 0 WHEN status='returned' AND ?='annotator' THEN 1 ELSE rework_started END
+        WHERE id=? AND revision=?`).run(status, draft, review, note, Date.now(), kind ?? '', actor.role, current.id, current.revision);
       if (!result.changes) throw new Problem(409, 'Группа изменилась в другом окне. Обнови её перед сохранением.');
       if (kind) {
         event(current.id, actor.id, kind, kind === 'submitted' ? draft : review);
@@ -191,12 +199,27 @@ function openStore(path, catalog) {
     });
   }
 
+  function startRework(id, owner) {
+    db.prepare("UPDATE groups SET rework_started=1 WHERE id=? AND owner=? AND status='returned' AND rework_started=0").run(id, owner);
+  }
+
+  function writeFeedback(current, actor, review, note) {
+    return transaction(() => {
+      const result = db.prepare(`UPDATE groups SET review=?,note=?,revision=revision+1,updated=?
+        WHERE id=? AND revision=? AND status='returned' AND rework_started=0`)
+        .run(review, note, Date.now(), current.id, current.revision);
+      if (!result.changes) throw new Problem(409, 'Группа изменилась или разметчик начал доработку. Обнови список.');
+      event(current.id, actor.id, 'feedback_updated', review);
+      return group(current.id);
+    });
+  }
+
   function release(current, actor, ownerName) {
     if (!['working', 'returned'].includes(current.status)) throw new Problem(409, 'Освободить можно группу в работе или на доработке.');
     transaction(() => {
       const owner = getUser(current.owner);
       if (!owner || owner.name !== ownerName) throw new Problem(400, 'Введи точное имя разметчика.');
-      const updated = db.prepare("UPDATE groups SET owner=NULL,status='available',draft=NULL,review=NULL,note='',past_submission=0,revision=revision+1,updated=? WHERE id=? AND revision=?")
+      const updated = db.prepare("UPDATE groups SET owner=NULL,status='available',draft=NULL,review=NULL,note='',past_submission=0,rework_started=0,revision=revision+1,updated=? WHERE id=? AND revision=?")
         .run(Date.now(), current.id, current.revision);
       if (!updated.changes) throw new Problem(409, 'Группа изменилась. Обнови список.');
       db.prepare('DELETE FROM scene_work_time WHERE group_id=?').run(current.id);
@@ -230,7 +253,7 @@ function openStore(path, catalog) {
     });
   }
 
-  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, claim, writeGroup, release, receivePastWork, transaction, hashToken };
+  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, claim, writeGroup, startRework, writeFeedback, release, receivePastWork, transaction, hashToken };
 }
 
 module.exports = { openStore, Problem };
