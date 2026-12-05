@@ -123,32 +123,6 @@ function tile(title, description, actions) {
   return row;
 }
 
-function groupImport(group) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.json,application/json';
-  input.hidden = true;
-  const picker = button('Продолжить из JSON', () => input.click());
-  const target = group ? '?group=' + encodeURIComponent(group.id) : '';
-  input.onchange = async () => {
-    const file = input.files[0];
-    input.value = '';
-    if (!file) return;
-    picker.disabled = true;
-    try {
-      if (file.size > 12 * 1024 * 1024) throw new Error('Файл слишком большой.');
-      const data = JSON.parse(await file.text());
-      const prompt = group ? `Загрузить разметку в «${group.name}»? Файл заменит разметку снимков, которые в нём есть.` :
-        'Импортировать разметку и взять соответствующую группу?';
-      if (!confirm(prompt)) return;
-      const { id } = await send('/api/groups/import' + target, 'POST', data);
-      await openEditor(id);
-    } catch (error) { notice(error instanceof SyntaxError ? 'Не удалось прочитать JSON.' : error.message, true); }
-    finally { picker.disabled = false; }
-  };
-  return [picker, input];
-}
-
 function showGroups(groups) {
   const annotate = user.role === 'annotator';
   const work = annotate && tab === 'work';
@@ -162,12 +136,8 @@ function showGroups(groups) {
   const current = annotate && (groups.find(item => ['working', 'returned'].includes(item.status)) ||
     groups.find(item => item.status === 'submitted'));
   if (annotate && !work && current) {
-    const actions = [button('Перейти в «В работе»', () => go('work'))];
-    if (['working', 'returned'].includes(current.status)) actions.push(...groupImport(current));
-    $('main').append(tile('Есть текущая группа', `${current.name} · ${stateNames[current.status]}`, actions));
-  }
-  if (annotate && !work && !current && groups.length) {
-    $('main').append(...groupImport());
+    $('main').append(tile('Есть текущая группа', `${current.name} · ${stateNames[current.status]}`,
+      [button('Перейти в «В работе»', () => go('work'))]));
   }
   const rows = node('div', '', 'table');
   const acceptedRows = [];
@@ -189,7 +159,6 @@ function showGroups(groups) {
         actions.push(claim);
       } else if (group.status === 'submitted' || annotate) {
         actions.push(button(group.status === 'submitted' ? 'Проверить' : 'Открыть', () => openEditor(group.id), true));
-        if (annotate && ['working', 'returned'].includes(group.status)) actions.push(...groupImport(group));
       }
     }
     if (user.role === 'admin' && ['working', 'returned'].includes(group.status)) {
