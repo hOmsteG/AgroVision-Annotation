@@ -139,10 +139,18 @@
         <button id="reviewed" class="primary annotation-only">Разметка готова</button>
         <div id="reviewPanel" class="stack review-only" hidden>
           <p class="hint" id="reviewState"></p>
+          <p class="hint" id="reviewDuration" hidden></p>
+          <label for="reviewMarkWidth">Толщина пометки</label>
+          <div class="row"><input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
+            <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>
           <div class="row">
             <button id="markReview" aria-pressed="false">Пометить на снимке</button>
             <button id="undoReviewMark">Убрать последнюю пометку</button>
           </div>
+          <label for="reviewTextInput">Короткая подпись на снимке</label>
+          <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">
+          <div class="row"><button id="placeReviewText" aria-pressed="false">Поставить текст</button>
+            <button id="undoReviewText">Убрать последний текст</button></div>
           <label for="reviewNote">Замечание по снимку</label>
           <textarea id="reviewNote" rows="2" maxlength="1000"></textarea>
           <div class="row"><button id="accept" class="primary">Принять снимок</button><button id="returnReview">На доработку</button></div>

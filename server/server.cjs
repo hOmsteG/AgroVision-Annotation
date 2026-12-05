@@ -55,6 +55,8 @@ function normalize(group, bundle, review, requireReady = false) {
       if (!review) {
         delete record.qa_review;
         delete record.review_marks;
+        delete record.review_mark_widths;
+        delete record.review_text_notes;
         delete record.feedback_note;
       }
       if (requireReady && (!record.reviewed || record.model_draft)) throw new Error(`Отметь снимок ${record.id} готовым.`);
@@ -134,6 +136,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         if (!verdict) continue;
         item.feedback_note = verdict.qa_review?.note || row.note;
         item.review_marks = verdict.review_marks;
+        item.review_mark_widths = verdict.review_mark_widths;
+        item.review_text_notes = verdict.review_text_notes;
       }
     }
     return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review || readOnly ? undefined : meta.draft },
@@ -180,9 +184,14 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     if (user.change_password) throw new Problem(403, 'Сначала смени временный пароль.');
 
     if (section === 'accounts' && user.role === 'admin') {
-      if (method === 'GET') return json(response, db.prepare('SELECT id,login,name,role,active,trained FROM users ORDER BY id').all());
+      if (method === 'GET') return json(response, db.prepare('SELECT id,login,name,role,active,trained FROM users WHERE deleted_at IS NULL ORDER BY id').all());
       if (method === 'POST') return json(response, store.addUser(await body(request, 8192)), 201);
       if (method === 'PATCH' && /^\d+$/.test(id)) return json(response, store.accountUpdate(user, Number(id), await body(request, 8192)));
+      if (method === 'DELETE' && /^\d+$/.test(id)) {
+        const { login } = await body(request, 512);
+        store.deleteAccount(user, Number(id), login);
+        return json(response, {});
+      }
     }
     if (section === 'training' && method === 'POST' && user.role === 'annotator') {
       const { entry, annotations, roundTrip } = await body(request);
@@ -245,11 +254,37 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       }
       const current = store.group(id);
       if (action === 'release' && method === 'POST' && user.role === 'admin') {
-        store.release(current, user);
+        const { name } = await body(request, 1024);
+        store.release(current, user, name);
         return json(response, {});
       }
       const work = context(user, current);
-      if (method === 'GET' && !action && (work.writable || work.readOnly || current.status === 'submitted')) return json(response, work);
+      if (method === 'GET' && !action && (work.writable || work.readOnly || current.status === 'submitted')) {
+        if (work.review) {
+          const rows = db.prepare('SELECT scene_id, sum(ms) AS ms FROM scene_work_time WHERE group_id=? AND owner=? GROUP BY scene_id').all(id, current.owner);
+          work.sceneTime = Object.fromEntries(rows.map(row => [row.scene_id, row.ms]));
+        }
+        return json(response, work);
+      }
+      if (action === 'time' && method === 'POST') {
+        if (user.role !== 'annotator' || !work.writable) throw new Problem(403, 'Группа закрыта для разметки.');
+        const { run, frames } = await body(request, 4096);
+        if (typeof run !== 'string' || !/^[0-9a-f-]{36}$/.test(run) || !Array.isArray(frames) ||
+          frames.length > meta.images.length || frames.some(frame => !meta.images.some(scene => scene.id === frame?.id) ||
+            !Number.isInteger(frame.ms) || frame.ms < 1 || frame.ms > 8 * 60 * 60 * 1000)) {
+          throw new Problem(400, 'Некорректные данные времени снимка.');
+        }
+        store.transaction(() => {
+          const live = store.group(id);
+          if (live.owner !== user.id || !['working', 'returned'].includes(live.status)) {
+            throw new Problem(403, 'Группа закрыта для разметки.');
+          }
+          const put = db.prepare(`INSERT INTO scene_work_time(group_id,owner,scene_id,run,ms) VALUES(?,?,?,?,?)
+            ON CONFLICT(group_id,owner,scene_id,run) DO UPDATE SET ms=max(ms,excluded.ms)`);
+          for (const frame of frames) put.run(id, user.id, frame.id, run, frame.ms);
+        });
+        return json(response, {});
+      }
       if (!work.writable) throw new Problem(403, 'Группа закрыта для правок.');
       if (!['draft', 'submit', 'review'].includes(action) || method !== 'PUT') throw new Problem(404, 'Действие не найдено.');
       const input = await body(request, 12 * 1024 * 1024);
@@ -324,7 +359,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         if (remoteOrigin) {
           response.setHeader('Vary', 'Origin');
           response.setHeader('Access-Control-Allow-Origin', remoteOrigin);
-          response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
+          response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
           response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
         }
         if (request.method === 'OPTIONS') { response.writeHead(204); return response.end(); }

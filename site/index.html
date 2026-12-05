@@ -8,6 +8,7 @@
   <link rel="icon" href="agrovision.png" type="image/png">
   <link rel="stylesheet" href="portal.css">
   <script defer src="api-config.js"></script>
+  <script defer src="work-timer.js"></script>
   <script defer src="portal.js"></script>
 </head>
 <body>
@@ -51,5 +52,15 @@
     <label>Роль<select name="role"><option value="annotator">Разметчик</option><option value="reviewer">Проверяющий</option><option value="admin">Администратор</option></select></label>
     <button class="primary">Создать аккаунт</button></form></div><div id="accountList"></div></template>
   <dialog id="secretDialog"><form method="dialog"><h2>Временный пароль</h2><p>Передай его владельцу аккаунта. Он сменит пароль при первом входе.</p><output id="oneTimePassword"></output><button class="primary">Закрыть</button></form></dialog>
+  <dialog id="confirmActionDialog" aria-labelledby="confirmActionTitle">
+    <form id="confirmActionForm">
+      <h2 id="confirmActionTitle"></h2>
+      <p id="confirmActionHint"></p>
+      <label id="confirmActionLabel" for="confirmActionInput"></label>
+      <input id="confirmActionInput" name="confirmation" autocomplete="off" spellcheck="false" maxlength="120" required>
+      <p class="error" id="confirmActionStatus" role="alert" hidden></p>
+      <div class="actions"><button type="button" id="cancelAction">Отмена</button><button class="danger" type="submit"></button></div>
+    </form>
+  </dialog>
 </body>
 </html>

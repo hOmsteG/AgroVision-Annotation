@@ -66,7 +66,10 @@ form {display:grid;gap:.85rem}
 .feedback.error {border-color:#bc826f;background:#402a26}
 .new-account {padding:1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.65rem}
 #newAccount,.account-edit {display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
-.account-edit input[type="checkbox"] {width:auto;justify-self:start}
+.account-edit .account-active {justify-items:center}
+.account-edit input[type="checkbox"] {width:auto;justify-self:center}
+button.danger {border-color:#a86260;color:#ffc8c6}
+#confirmActionForm .actions {margin-top:.9rem}
 dialog {background:var(--panel);color:inherit;border:1px solid var(--edge);border-radius:.65rem;max-width:28rem}
 dialog::backdrop {background:#000b}
 output {font-family:monospace;overflow-wrap:anywhere;background:#101813;border-radius:.35rem;padding:.5rem}

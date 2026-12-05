@@ -45,6 +45,17 @@ def sync(checkout, root):
     shutil.copytree(editor / 'vendor', target / 'vendor', dirs_exist_ok=True)
     src = (editor / 'annotation.js').read_text(encoding='utf-8')
     src = change(src, [
+        ('    result.set(image.id, image);', '''    if (image.review_mark_widths !== undefined && (!Array.isArray(image.review_mark_widths) ||
+        image.review_mark_widths.length !== image.review_marks?.length ||
+        !image.review_mark_widths.every(width => Number.isInteger(width) && width >= 1 && width <= 8))) {
+      throw new Error("В JSON есть неверная толщина пометки.");
+    }
+    if (image.review_text_notes !== undefined && (!Array.isArray(image.review_text_notes) ||
+        image.review_text_notes.length > 100 || !image.review_text_notes.every(note => note && validPoint(note.point, size) &&
+          typeof note.text === "string" && note.text.trim() && note.text.length <= 80 && !/[\\r\\n]/.test(note.text)))) {
+      throw new Error("В JSON есть повреждённая текстовая пометка.");
+    }
+    result.set(image.id, image);'''),
         ('function start(catalog, role, training = null) {', 'function start(catalog, role, training = null, web = null) {'),
         ('const reviewing = role === "review";', 'const reviewing = role === "review";\n  const readOnly = Boolean(web?.readOnly);\n  const canReview = !readOnly && (reviewing || Boolean(web?.review));'),
         ('return reviewing ? images.filter(item => state.has(item.id)) : images;',
@@ -61,13 +72,95 @@ def sync(checkout, root):
         ('$("export").textContent = reviewing ? "Сохранить проверку"', '$("export").textContent = canReview ? "Сохранить проверку"'),
         ('function review(verdict) {\n    if (!reviewing', 'function review(verdict) {\n    if (!canReview'),
         ('    if (!reviewing || !imageLoaded || !canNavigate()) return;\n    marking = !marking;',
-         '    if (!canReview || !imageLoaded || !canNavigate()) return;\n    marking = !marking;'),
+         '    if (!canReview || !imageLoaded || !canNavigate()) return;\n    pendingReviewText = "";\n    marking = !marking;'),
         ('    if (!reviewing || !canNavigate()) return;\n    const entry = active();\n    if (!entry.review_marks',
          '    if (!canReview || !canNavigate()) return;\n    const entry = active();\n    if (!entry.review_marks'),
         ('const feedback = entry.qa_review ? entry.qa_review.note : entry.feedback_note;',
          'const feedback = entry.qa_review ? entry.qa_review.note : entry.feedback_note || web?.feedback?.get(entry.id)?.feedback_note;'),
         ('const marks = active().review_marks || [];',
-         'const marks = active().review_marks || web?.feedback?.get(activeId())?.review_marks || [];'),
+         '''const priorFeedback = web?.feedback?.get(activeId());
+    const marks = active().review_marks ?? priorFeedback?.review_marks ?? [];
+    const markWidths = active().review_mark_widths ?? priorFeedback?.review_mark_widths;
+    const textNotes = active().review_text_notes ?? priorFeedback?.review_text_notes ?? [];'''),
+        ('  let noteDrafts = new Map();', '''  let noteDrafts = new Map();
+  let pendingReviewText = "";
+  const reviewWidth = () => Number($("reviewMarkWidth")?.value || 4);'''),
+        ('''  function drawReviewMark(points) {
+    if (points.length > 1) trace(points, REVIEW_COLOR, false, 4 * displayUnit());''', '''  function drawReviewText({ point: [x, y], text }) {
+    const unit = displayUnit();
+    context.save();
+    context.font = `600 ${7 * unit}px system-ui`;
+    context.textBaseline = "bottom";
+    context.lineJoin = "round";
+    context.lineWidth = 1.4 * unit;
+    context.strokeStyle = "#152029";
+    context.fillStyle = "#fff4df";
+    const width = Math.min(context.measureText(text).width, size[0] - 4 * unit);
+    const left = Math.max(2 * unit, Math.min(x, size[0] - width - 2 * unit));
+    const bottom = Math.max(9 * unit, Math.min(y, size[1] - 2 * unit));
+    context.strokeText(text, left, bottom, width);
+    context.fillText(text, left, bottom, width);
+    context.restore();
+  }
+
+  function drawReviewMark(points, width = 4) {
+    if (points.length > 1) trace(points, REVIEW_COLOR, false, width * displayUnit());'''),
+        ('context.arc(...points[0], 3.1 * displayUnit(), 0, 2 * Math.PI);',
+         'context.arc(...points[0], (width / 2 + 1.1) * displayUnit(), 0, 2 * Math.PI);'),
+        ('$("reviewMarksLayer").hidden = !marks.length;', '''$("reviewMarksLayer").hidden = !marks.length && !textNotes.length;
+    if ($("placeReviewText")) {
+      $("placeReviewText").setAttribute("aria-pressed", String(Boolean(pendingReviewText)));
+      $("reviewMarkWidthValue").textContent = reviewWidth() + " пикс.";
+      $("undoReviewText").disabled = !textNotes.length;
+    }'''),
+        ('canvas.style.cursor = original ? "default" : marking || drawingMode || copyingHole ? "crosshair" : "pointer";',
+         'canvas.style.cursor = original ? "default" : marking || pendingReviewText || drawingMode || copyingHole ? "crosshair" : "pointer";'),
+        ('$("drawingHint").textContent = marking ?',
+         '$("drawingHint").textContent = pendingReviewText ? "Щёлкни на снимке, чтобы поставить подпись."\n      : marking ?'),
+        ('''    if ($("showReviewMarks").checked) marks.forEach(drawReviewMark);
+    if (marking) { drawReviewMark(drawing); return; }''', '''    if ($("showReviewMarks").checked) {
+      marks.forEach((points, index) => drawReviewMark(points, markWidths?.[index]));
+      textNotes.forEach(drawReviewText);
+    }
+    if (marking) { drawReviewMark(drawing, reviewWidth()); return; }'''),
+        ('    const point = canvasPoint(event);\n    if (copyingHole) {', '''    const point = canvasPoint(event);
+    if (pendingReviewText) {
+      const entry = active();
+      const notes = entry.review_text_notes || [];
+      if (notes.length >= 100) { message("Убери лишнюю подпись перед добавлением.", true); return; }
+      save({ ...entry, review_text_notes: [...notes, { point, text: pendingReviewText }] });
+      $("reviewTextInput").value = pendingReviewText = "";
+      message("Подпись сохранена.");
+      draw();
+      return;
+    }
+    if (copyingHole) {'''),
+        ('      save({ ...entry, review_marks }); draw();', '''      const widths = entry.review_mark_widths ?? (entry.review_marks || []).map(() => 4);
+      save({ ...entry, review_marks, review_mark_widths: [...widths, reviewWidth()] }); draw();'''),
+        ('    save({ ...entry, review_marks: entry.review_marks.slice(0, -1) }); draw();',
+         '    save({ ...entry, review_marks: entry.review_marks.slice(0, -1),\n      review_mark_widths: entry.review_mark_widths?.slice(0, -1) }); draw();'),
+        ('  $("accept").onclick = () => review("accepted");', '''  if ($("placeReviewText")) {
+    $("reviewMarkWidth").oninput = draw;
+    $("placeReviewText").onclick = () => {
+      if (!canReview || !imageLoaded || !canNavigate()) return;
+      const input = $("reviewTextInput");
+      pendingReviewText = input.value.trim();
+      if (!pendingReviewText) { input.focus(); return; }
+      marking = false;
+      $("showReviewMarks").checked = true;
+      if (original) $("showOriginal").click();
+      canvas.focus();
+      draw();
+    };
+    $("undoReviewText").onclick = () => {
+      if (!canReview || !canNavigate()) return;
+      const entry = active();
+      if (!entry.review_text_notes?.length) return;
+      save({ ...entry, review_text_notes: entry.review_text_notes.slice(0, -1) });
+      draw();
+    };
+  }
+  $("accept").onclick = () => review("accepted");'''),
         ('''  const markerTool = () => holeFor < 0 && ($("kind").value === "road" ||
     ($("kind").value === "water" && $("tool").value === "marker"));''',
          '  const markerTool = () => holeFor < 0 && isMarkerLabel($("kind").value) && $("tool").value === "marker";'),
@@ -109,7 +202,26 @@ def sync(checkout, root):
   }
 
   function refreshList() {'''),
-        ('  function openImage() {', '  function openImage() {\n    interactions?.reset();'),
+        ('  function openImage() {', '''  function openImage() {
+    web?.trackScene?.();
+    pendingReviewText = "";
+    if ($("reviewTextInput")) $("reviewTextInput").value = "";
+    interactions?.reset();'''),
+        ('      imageLoaded = true;\n      draw();', '      imageLoaded = true;\n      web?.trackScene?.(item.id);\n      draw();'),
+        ('    $("imageDetails").textContent = item?.series', '''    if ($("reviewDuration") && web?.review) {
+      const ms = web.sceneTime?.[item?.id];
+      const seconds = ms ? Math.max(1, Math.round(ms / 1000)) : 0;
+      const time = seconds < 60 ? `${seconds} с` : `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
+      $("reviewDuration").textContent = seconds ? "Активная разметка · " + time : "Время разметки не записано";
+      $("reviewDuration").hidden = false;
+    }
+    $("imageDetails").textContent = item?.series'''),
+        ('    if (event.key === "Escape" && (suggestion', '''    if (event.key === "Escape" && pendingReviewText) {
+      pendingReviewText = "";
+      draw();
+      return;
+    }
+    if (event.key === "Escape" && (suggestion'''),
         ('  function selectVertex(point, insert,', '''  function contourMenu(event) {
     if (!imageLoaded || original || reviewing || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
     const at = event ? hitContour(canvasPoint(event)) : selected;
@@ -197,6 +309,16 @@ def sync(checkout, root):
         ('<script src="catalog.js"></script>', '<script src="../load-editor.js"></script>'),
         ('body[data-role="annotation"] .review-only', 'body[data-role="annotation"]:not(.online-review) .review-only'),
         ('<div id="coverageGoal"></div>', '<div id="coverageGoal" hidden></div>'),
+        ('          <p class="hint" id="reviewState"></p>', '''          <p class="hint" id="reviewState"></p>
+          <p class="hint" id="reviewDuration" hidden></p>
+          <label for="reviewMarkWidth">Толщина пометки</label>
+          <div class="row"><input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
+            <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>'''),
+        ('          <label for="reviewNote">Замечание по снимку</label>', '''          <label for="reviewTextInput">Короткая подпись на снимке</label>
+          <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">
+          <div class="row"><button id="placeReviewText" aria-pressed="false">Поставить текст</button>
+            <button id="undoReviewText">Убрать последний текст</button></div>
+          <label for="reviewNote">Замечание по снимку</label>'''),
     ])
     write(target / 'index.html', editor_controls(outer, ''))
 

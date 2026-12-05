@@ -57,6 +57,14 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       assert.equal(result.trained, 1);
     }
     const one = await call('groups/01-01/claim', { token: worker, method: 'POST' });
+    const firstClock = { run: '5b97c49a-2f5f-43fe-a784-427f38ac9c94', frames: [{ id: 'S001', ms: 2100 }] };
+    assert.equal(one.sceneTime, undefined);
+    await call('groups/01-01/time', { token: second, method: 'POST', body: firstClock, status: 403 });
+    await call('groups/01-01/time', { token: worker, method: 'POST', body: {
+      ...firstClock, frames: [{ id: 'S011', ms: 2100 }] }, status: 400 });
+    await call('groups/01-01/time', { token: worker, method: 'POST', body: firstClock });
+    await call('groups/01-01/time', { token: worker, method: 'POST', body: {
+      ...firstClock, frames: [{ id: 'S001', ms: 1100 }] } });
     await call('groups/01-01/claim', { token: second, method: 'POST', status: 409 });
     await call('groups/01-02/claim', { token: worker, method: 'POST', status: 409 });
     await call('groups/01-01', { token: second, status: 403 });
@@ -70,9 +78,13 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     await call('exports/01-01', { token: supervisor, status: 404 });
     let review = await call('groups/01-01', { token: supervisor });
     assert.equal(review.review, true);
+    assert.deepEqual(review.sceneTime, { S001: 2100 });
+    await call('groups/01-01/time', { token: worker, method: 'POST', body: firstClock, status: 403 });
     const reviewed = structuredClone(oldJson);
     reviewed.images[0].polygons[0].points[1] = [185, 12];
     reviewed.images[0].review_marks = [[[10, 10], [40, 40]]];
+    reviewed.images[0].review_mark_widths = [2];
+    reviewed.images[0].review_text_notes = [{ point: [40, 40], text: 'Сверь границу' }];
     reviewed.images[0].qa_review = { status: 'changes_requested', note: 'Проверь угол.' };
     await call('groups/01-01/review', { token: supervisor, method: 'PUT', body: {
       revision: review.revision, annotations: reviewed, verdict: 'accepted' }, status: 400 });
@@ -81,22 +93,30 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const rework = await call('groups/01-01', { token: worker });
     assert.equal(rework.status, 'returned');
     assert.equal(rework.annotations.images[0].feedback_note, 'Проверь угол.');
+    assert.deepEqual(rework.annotations.images[0].review_mark_widths, [2]);
+    assert.deepEqual(rework.annotations.images[0].review_text_notes, reviewed.images[0].review_text_notes);
+    assert.equal(rework.sceneTime, undefined);
     assert.deepEqual(rework.annotations.images[0].polygons[0].points[1], [185, 12]);
     const returnedView = await call('groups/01-01', { token: admin });
     assert.equal(returnedView.readOnly, true);
+    assert.equal(returnedView.sceneTime, undefined);
     assert.equal(returnedView.writable, false);
     assert.equal(returnedView.note, 'Проверь угол.');
     assert.deepEqual(returnedView.annotations, { ...reviewed, workflow: 'independent_review' });
     for (const action of ['draft', 'submit', 'review']) await call('groups/01-01/' + action, { token: admin, method: 'PUT', status: 403 });
     await call('groups/01-01', { token: second, status: 403 });
+    await call('groups/01-01/time', { token: worker, method: 'POST', body: {
+      ...firstClock, run: '7bc202cb-89e6-4fce-af86-3a469ba1f13d', frames: [{ id: 'S001', ms: 1250 }] } });
     await call('groups/01-01/submit', { token: worker, method: 'PUT', body: { revision: rework.revision, annotations: rework.annotations } });
     review = await call('groups/01-01', { token: supervisor });
+    assert.deepEqual(review.sceneTime, { S001: 3350 });
     reviewed.images[0].qa_review = { status: 'accepted', note: '' };
     await call('groups/01-01/review', { token: supervisor, method: 'PUT', body: { revision: review.revision, annotations: reviewed, verdict: 'accepted' } });
     assert(!(await call('groups', { token: worker })).some(group => group.id === '01-01'));
     const exported = await call('exports/01-01', { token: admin });
     assert.equal(exported.workflow, 'independent_review');
     assert.equal(exported.images[0].qa_review.status, 'accepted');
+    assert.equal(exported.sceneTime, undefined);
     const acceptedView = await call('groups/01-01', { token: admin });
     assert.equal(acceptedView.readOnly, true);
     assert.equal(acceptedView.writable, false);
@@ -154,10 +174,29 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       assert.equal(item.owner, 'offline');
     }
     const incomplete = await call('groups/01-03', { token: supervisor });
+    assert.deepEqual(incomplete.sceneTime, {});
     assert.equal(incomplete.annotations.images[0].reviewed, false);
     await call('groups/01-03/review', { token: supervisor, method: 'PUT', body: {
       revision: incomplete.revision, annotations: incomplete.annotations, verdict: 'accepted' }, status: 400 });
     assert.deepEqual((await call('notifications', { token: supervisor })).slice(0, 2).map(item => item.group_id), ['01-03', '01-04']);
+    const removable = await user(admin, 'removable', 'annotator');
+    const { id } = await call('session', { token: removable });
+    await call('accounts/' + id, { token: worker, method: 'DELETE', body: { login: 'removable' }, status: 404 });
+    await call('accounts/' + id, { token: admin, method: 'DELETE', body: { login: 'wrong' }, status: 400 });
+    const adminAccount = await call('session', { token: admin });
+    await call('accounts/' + adminAccount.id, { token: admin, method: 'DELETE', body: { login: 'admin' }, status: 409 });
+    const workerAccount = await call('session', { token: worker });
+    await call('accounts/' + workerAccount.id, { token: admin, method: 'DELETE', body: { login: 'worker' }, status: 409 });
+    await call('groups/01-02/time', { token: worker, method: 'POST', body: { ...firstClock, frames: [{ id: 'S011', ms: 3200 }] } });
+    await call('groups/01-02/release', { token: admin, method: 'POST', body: { name: 'wrong' }, status: 400 });
+    assert.equal(store.group('01-02').status, 'working');
+    await call('groups/01-02/release', { token: admin, method: 'POST', body: { name: workerAccount.name } });
+    assert.equal(store.group('01-02').status, 'available');
+    assert.equal(store.db.prepare("SELECT count(*) AS count FROM scene_work_time WHERE group_id='01-02'").get().count, 0);
+    await call('accounts/' + id, { token: admin, method: 'DELETE', body: { login: 'removable' } });
+    assert(!(await call('accounts', { token: admin })).some(account => account.id === id));
+    await call('session', { token: removable, status: 401 });
+    assert.notEqual((await add(admin, 'removable', 'annotator')).user.id, id);
     await call('logout', { token: admin, method: 'POST' });
     await call('session', { token: admin, status: 401 });
   } finally {

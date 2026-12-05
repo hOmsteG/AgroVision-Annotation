@@ -25,12 +25,12 @@ function notice(message, error = false) {
   if (message && !error) noticeTimer = setTimeout(() => { feedback.hidden = true; }, 4500);
 }
 
-async function send(path, method = 'GET', data, raw = false) {
+async function send(path, method = 'GET', data, raw = false, keepalive = false) {
   if (!configured) throw new Error('Сервер сайта ещё не подключён.');
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (data !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(apiBase + path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
+  const response = await fetch(apiBase + path, { method, headers, keepalive, body: data === undefined ? undefined : JSON.stringify(data) });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw Object.assign(new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.'), { status: response.status });
@@ -190,11 +190,12 @@ function showGroups(groups) {
       }
     }
     if (user.role === 'admin' && ['working', 'returned'].includes(group.status)) {
-      actions.push(button('Освободить', async () => {
-        if (!confirm('Освободить группу? Текущая разметка останется в истории. Новый разметчик начнёт заново.')) return;
-        await send('/api/groups/' + group.id + '/release', 'POST');
-        await go('groups');
-      }));
+      actions.push(button('Освободить', () => confirmTypedAction({
+        title: 'Освободить «' + group.name + '»', label: 'Имя разметчика', expected: group.owner,
+        hint: `Введи имя «${group.owner}». Текущая разметка останется в истории. Новый разметчик начнёт заново.`,
+        command: 'Освободить группу', targetTab: 'groups', success: 'Группа освобождена.',
+        apply: name => send('/api/groups/' + group.id + '/release', 'POST', { name })
+      })));
     }
     const message = [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
     const row = tile(group.name, message, actions);
@@ -270,8 +271,10 @@ async function openEditor(id) {
   const returnTab = info.review ? 'groups' : 'work';
   markTab(returnTab);
   const status = node('small', 'Открытие снимков…');
+  const workTime = info.review ? null : trackWorkTime(data => send('/api/groups/' + id + '/time', 'POST', data, false, true));
   let pending = null, timer, saving, ending = false;
   const project = { catalog: info.catalog, annotations: info.annotations, review: info.review,
+    sceneTime: info.sceneTime, trackScene: workTime?.select,
     image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)),
     feedback: new Map((info.annotations?.images || []).map(item => [item.id, item])),
     save(annotations) {
@@ -314,8 +317,10 @@ async function openEditor(id) {
     actions.forEach(item => { item.disabled = true; });
     try {
       await flush();
+      await workTime?.flush().catch(() => {});
       await send('/api/groups/' + id + (verdict ? '/review' : '/submit'), 'PUT',
         { revision: info.revision, annotations, verdict, note: reviewNote.value });
+      workTime?.stop();
       editor = null;
       await go(returnTab);
       notice(verdict ? `Группа ${stateNames[verdict].toLowerCase()}.` : 'Группа отправлена на проверку.');
@@ -334,8 +339,17 @@ async function openEditor(id) {
   else actions.push(button('Отправить на проверку', () => finish(), true));
   window.agroEditor = project;
   const frame = envelope(info.name + (info.review ? ' · Проверка' : info.status === 'returned' ? ' · На доработку' : ''), 'editor/index.html', actions);
-  frame.addEventListener('load', () => { status.textContent = 'Изменения сохраняются автоматически'; }, { once: true });
-  editor = { async leave() { if (ending) throw new Error('Дождись отправки группы.'); project.collect?.(); await flush(); },
+  frame.addEventListener('load', () => {
+    status.textContent = 'Изменения сохраняются автоматически';
+    workTime?.watch(frame.contentDocument);
+  }, { once: true });
+  editor = { async leave() {
+    if (ending) throw new Error('Дождись отправки группы.');
+    project.collect?.();
+    await flush();
+    await workTime?.flush().catch(() => {});
+    workTime?.stop();
+  },
     changed: () => ending || Boolean(pending || saving || frame.contentWindow?.annotationHasPendingWork?.()) };
 }
 
@@ -400,6 +414,36 @@ function showTemporary(temporary) {
   $('secretDialog').showModal();
 }
 
+function confirmTypedAction({ title, label, expected, hint, command, targetTab, success, apply }) {
+  const dialog = $('confirmActionDialog');
+  const form = $('confirmActionForm');
+  const feedback = $('confirmActionStatus');
+  const submit = form.querySelector('[type=submit]');
+  form.reset();
+  feedback.hidden = true;
+  submit.disabled = false;
+  $('confirmActionTitle').textContent = title;
+  $('confirmActionLabel').textContent = label;
+  $('confirmActionHint').textContent = hint;
+  submit.textContent = command;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const value = form.elements.confirmation.value;
+      if (value !== expected) throw new Error('Введённый текст не совпадает. Проверь его и попробуй ещё раз.');
+      await apply(value);
+      dialog.close();
+      await go(targetTab);
+      notice(success);
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    } finally { submit.disabled = false; }
+  };
+  dialog.showModal();
+}
+
 function showAccounts(accounts) {
   pane('Аккаунты', 'Создавай аккаунты, меняй роли и блокируй доступ.');
   $('main').append($('accountsTemplate').content.cloneNode(true));
@@ -429,7 +473,7 @@ function showAccounts(accounts) {
     active.checked = account.active;
     role.disabled = active.disabled = account.id === user.id;
     for (const [title, control] of [['Имя', name], ['Роль', role], ['Активен', active]]) {
-      const label = node('label', title);
+      const label = node('label', title, control === active ? 'account-active' : '');
       label.append(control);
       editor.append(label);
     }
@@ -439,10 +483,20 @@ function showAccounts(accounts) {
       notice('Настройки аккаунта сохранены.');
     });
     editor.append(save);
-    if (account.id !== user.id) editor.append(button('Сбросить пароль', async () => {
-      if (!confirm(`Сбросить пароль для ${account.login}?`)) return;
-      showTemporary((await send('/api/accounts/' + account.id, 'PATCH', { reset: true })).temporary);
-    }));
+    if (account.id !== user.id) {
+      editor.append(button('Сбросить пароль', async () => {
+        if (!confirm(`Сбросить пароль для ${account.login}?`)) return;
+        showTemporary((await send('/api/accounts/' + account.id, 'PATCH', { reset: true })).temporary);
+      }));
+      const remove = button('Удалить', () => confirmTypedAction({
+        title: 'Удалить аккаунт', label: 'Логин аккаунта', expected: account.login,
+        hint: `Для подтверждения введи логин «${account.login}».`, command: 'Удалить аккаунт',
+        targetTab: 'accounts', success: 'Аккаунт удалён.',
+        apply: login => send('/api/accounts/' + account.id, 'DELETE', { login })
+      }));
+      remove.classList.add('danger');
+      editor.append(remove);
+    }
     const training = account.role === 'annotator' ? (account.trained ? ' · Курс пройден' : ' · Курс ещё не пройден') : '';
     $('accountList').append(tile(account.login, roleNames[account.role] + training, [editor]));
   }
@@ -513,6 +567,7 @@ $('logout').onclick = async () => {
 $('nav').onclick = event => { if (event.target.closest('button')) void go(event.target.closest('button').dataset.tab); };
 $('notificationsButton').onclick = () => go('notifications');
 $('secretDialog').addEventListener('close', () => { $('oneTimePassword').textContent = ''; });
+$('cancelAction').onclick = () => $('confirmActionDialog').close();
 window.addEventListener('beforeunload', event => { if (editor?.changed()) { event.preventDefault(); event.returnValue = ''; } });
 setInterval(() => void updateNotices().catch(() => {}), 25000);
 if (!configured) {

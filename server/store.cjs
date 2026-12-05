@@ -25,7 +25,7 @@ function openStore(path, catalog) {
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY, login TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
       active INTEGER NOT NULL, password TEXT NOT NULL, change_password INTEGER NOT NULL,
-      trained INTEGER NOT NULL DEFAULT 0
+      trained INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, user_id INTEGER REFERENCES users, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS groups (
@@ -44,11 +44,18 @@ function openStore(path, catalog) {
     CREATE TABLE IF NOT EXISTS quick_answers (
       user_id INTEGER REFERENCES users, question TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(user_id, question)
     );
+    CREATE TABLE IF NOT EXISTS scene_work_time (
+      group_id TEXT REFERENCES groups, owner INTEGER REFERENCES users, scene_id TEXT NOT NULL,
+      run TEXT NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY(group_id,owner,scene_id,run)
+    );
   `);
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'practice')) {
     db.exec('ALTER TABLE groups ADD COLUMN practice INTEGER NOT NULL DEFAULT 0 CHECK (practice IN (0,1))');
   }
   transaction(() => {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'deleted_at')) {
+      db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER');
+    }
     if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'past_submission')) {
       db.exec(`ALTER TABLE groups ADD COLUMN past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1));
         DROP INDEX IF EXISTS one_active_group;`);
@@ -60,7 +67,7 @@ function openStore(path, catalog) {
   catalog.groups.forEach(group => insert.run(group.id, Number(Boolean(group.practice))));
   const publicUser = 'id, login, name, role, active, trained, change_password';
   const missingHash = '0'.repeat(32) + ':' + '0'.repeat(128);
-  const getUser = id => db.prepare(`SELECT ${publicUser} FROM users WHERE id=?`).get(id);
+  const getUser = id => db.prepare(`SELECT ${publicUser} FROM users WHERE id=? AND deleted_at IS NULL`).get(id);
   const group = id => db.prepare('SELECT * FROM groups WHERE id=?').get(id);
   const requiredText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
 
@@ -130,6 +137,20 @@ function openStore(path, catalog) {
     });
   }
 
+  function deleteAccount(actor, id, login) {
+    return transaction(() => {
+      const current = getUser(id);
+      if (!current) throw new Problem(404, 'Аккаунт не найден.');
+      if (actor.id === id) throw new Problem(409, 'Нельзя удалить аккаунт, из которого ты сейчас вошёл.');
+      if (login !== current.login) throw new Problem(400, 'Введи точный логин аккаунта.');
+      if (db.prepare("SELECT 1 FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(id)) {
+        throw new Problem(409, 'Сначала заверши проверку или освободи активные группы этого разметчика.');
+      }
+      db.prepare('UPDATE users SET login=?, active=0, password=?, deleted_at=? WHERE id=?').run(`deleted/${id}`, missingHash, Date.now(), id);
+      db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    });
+  }
+
   function claim(actor, id, draft = null) {
     return transaction(() => {
       if (db.prepare("SELECT id FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(actor.id)) {
@@ -170,12 +191,15 @@ function openStore(path, catalog) {
     });
   }
 
-  function release(current, actor) {
+  function release(current, actor, ownerName) {
     if (!['working', 'returned'].includes(current.status)) throw new Problem(409, 'Освободить можно группу в работе или на доработке.');
     transaction(() => {
+      const owner = getUser(current.owner);
+      if (!owner || owner.name !== ownerName) throw new Problem(400, 'Введи точное имя разметчика.');
       const updated = db.prepare("UPDATE groups SET owner=NULL,status='available',draft=NULL,review=NULL,note='',past_submission=0,revision=revision+1,updated=? WHERE id=? AND revision=?")
         .run(Date.now(), current.id, current.revision);
       if (!updated.changes) throw new Problem(409, 'Группа изменилась. Обнови список.');
+      db.prepare('DELETE FROM scene_work_time WHERE group_id=?').run(current.id);
       event(current.id, actor.id, 'released', current.draft);
       notify(current.id, current.owner, 'released');
     });
@@ -206,7 +230,7 @@ function openStore(path, catalog) {
     });
   }
 
-  return { db, group, addUser, login, session, replacePassword, accountUpdate, claim, writeGroup, release, receivePastWork, transaction, hashToken };
+  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, claim, writeGroup, release, receivePastWork, transaction, hashToken };
 }
 
 module.exports = { openStore, Problem };
