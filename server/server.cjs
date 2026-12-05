@@ -59,6 +59,7 @@ function normalize(group, bundle, review, requireReady = false, accepted = new M
         delete record.qa_review;
         delete record.review_marks;
         delete record.review_mark_widths;
+        delete record.review_mark_kinds;
         delete record.review_text_notes;
         delete record.feedback_note;
       }
@@ -118,7 +119,9 @@ function updateFeedback(group, previous, draft, edits) {
     const item = scenes.get(edit.id) ?? original.get(edit.id) ?? {
       id: edit.id, reviewed: false, no_visible_fields: false, polygons: []
     };
-    for (const key of ['review_marks', 'review_mark_widths', 'review_text_notes']) {
+    if (Object.hasOwn(edit, 'review_marks') && !Object.hasOwn(edit, 'review_mark_kinds') &&
+        JSON.stringify(edit.review_marks) !== JSON.stringify(item.review_marks)) delete item.review_mark_kinds;
+    for (const key of ['review_marks', 'review_mark_widths', 'review_mark_kinds', 'review_text_notes']) {
       if (Object.hasOwn(edit, key)) item[key] = edit[key];
     }
     if (Object.hasOwn(edit, 'comment')) {
@@ -183,6 +186,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         item.feedback_note = verdict.qa_review?.note || row.note;
         item.review_marks = verdict.review_marks;
         item.review_mark_widths = verdict.review_mark_widths;
+        item.review_mark_kinds = verdict.review_mark_kinds;
         item.review_text_notes = verdict.review_text_notes;
       }
     }

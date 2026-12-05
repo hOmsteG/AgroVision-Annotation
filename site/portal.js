@@ -300,8 +300,8 @@ async function openGroupView(id, editFeedback = false) {
     actions.push(note, button('Сохранить пометки', async () => {
       const snapshot = project.collect?.();
       if (!snapshot) throw new Error('Дождись открытия снимков.');
-      const images = new Map(snapshot.images.map(({ id, review_marks, review_mark_widths, review_text_notes }) =>
-        [id, { id, review_marks, review_mark_widths, review_text_notes }]));
+      const images = new Map(snapshot.images.map(({ id, review_marks, review_mark_widths, review_mark_kinds, review_text_notes }) =>
+        [id, { id, review_marks, review_mark_widths, review_mark_kinds, review_text_notes }]));
       for (const [id, comment] of comments) images.set(id, { ...images.get(id), id, comment });
       await send('/api/groups/' + id + '/feedback', 'PATCH', {
         revision: info.revision, images: [...images.values()], note: note.value

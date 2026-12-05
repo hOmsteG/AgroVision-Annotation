@@ -27,7 +27,8 @@
     #imageDetails:empty { display: none; }
     .review-returned { color: #ffb9b1; background: #3c2425; border: 1px solid #aa625d; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
     button[aria-pressed="true"] { background: #3a4d69; border-color: #b1c8f4; }
-    #markReview[aria-pressed="true"] { background: #4b2c2b; border-color: #e99187; }
+    #markReview[aria-pressed="true"], #markArrow[aria-pressed="true"],
+    #placeReviewText[aria-pressed="true"], #moveReviewText[aria-pressed="true"] { background: #4b2c2b; border-color: #e99187; }
     .separator { border-top: 1px solid #3b4655; padding-top: 10px; }
     #status { color: #d3e0f8; min-height: 1.5em; margin-top: 8px; }
     #status.error { color: #ffccba; }
@@ -102,7 +103,7 @@
         <option value="field">Поле</option><option value="uncultivated_field">Необрабатываемое поле</option>
         <option value="cloud">Облако</option><option value="cloud_shadow">Тень облака</option>
         <option value="uncertain">Неясная граница или объект</option>
-        <option value="trees">Лес или лесополоса</option><option value="water">Вода или канал</option>
+        <option value="trees">Лес или лесополоса</option><option value="meadow">Луг / поляна</option><option value="water">Вода или канал</option>
         <option value="road">Дорога</option><option value="buildings">Застройка</option>
       </select>
       <div class="row annotation-only" id="drawingTool"><label for="tool">Инструмент</label>
@@ -163,11 +164,13 @@
         <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>
           <div class="row">
             <button id="markReview" aria-pressed="false">Пометить на снимке</button>
+            <button id="markArrow" aria-pressed="false">↗ Стрелка</button>
             <button id="undoReviewMark">Убрать последнюю пометку</button>
           </div>
           <label for="reviewTextInput">Короткая подпись на снимке</label>
           <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">
           <div class="row"><button id="placeReviewText" aria-pressed="false">Поставить текст</button>
+            <button id="moveReviewText" aria-pressed="false">Переместить подпись</button>
             <button id="undoReviewText">Убрать последний текст</button></div>
           <div class="stack" id="feedbackEditControls" hidden>
             <label for="feedbackItems">Пометки на снимке</label><select id="feedbackItems"></select>

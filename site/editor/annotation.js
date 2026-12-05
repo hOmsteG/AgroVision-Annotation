@@ -7,7 +7,7 @@ const frameSize = item => item?.width && item?.height ? [item.width, item.height
 const LABELS = {
   field: ["Поле", "#f3d39a"], uncertain: ["Неясно", "#efb58a"],
   uncultivated_field: ["Необрабатываемое поле", "#e2b9e7"], cloud: ["Облако", "#eef2fa"],
-  cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], water: ["Вода", "#92c9f6"],
+  cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"], water: ["Вода", "#92c9f6"],
   road: ["Дорога", "#c9b7ed"], buildings: ["Застройка", "#edaeae"],
 };
 const REVIEW_COLOR = "#ff8b7f";
@@ -110,6 +110,13 @@ function readAnnotations(data, pack, validIds) {
         image.review_mark_widths.length !== image.review_marks?.length ||
         !image.review_mark_widths.every(width => Number.isInteger(width) && width >= 1 && width <= 8))) {
       throw new Error("В JSON есть неверная толщина пометки.");
+    }
+    if (image.review_mark_kinds !== undefined && (!Array.isArray(image.review_mark_kinds) ||
+        image.review_mark_kinds.length !== image.review_marks?.length ||
+        !image.review_mark_kinds.every((kind, index) => kind === "line" ||
+          (kind === "arrow" && image.review_marks[index].length === 2 &&
+            distance(...image.review_marks[index]) > 0)))) {
+      throw new Error("В JSON есть повреждённая стрелка или неверный тип пометки.");
     }
     if (image.review_text_notes !== undefined && (!Array.isArray(image.review_text_notes) ||
         image.review_text_notes.length > 100 || !image.review_text_notes.every(note => note && validPoint(note.point, size) &&
@@ -227,6 +234,7 @@ function start(catalog, role, training = null, web = null) {
   const draftHistory = [], draftRedo = [];
   let noteDrafts = new Map();
   let pendingReviewText = "";
+  let movingReviewText = false;
   const reviewWidth = () => Number($("reviewMarkWidth")?.value || 4);
   let size = LEGACY_SIZE;
   const displayUnit = () => size[0] / LEGACY_SIZE[0];
@@ -549,24 +557,70 @@ function start(catalog, role, training = null, web = null) {
     }
   }
 
-  function drawReviewText({ point: [x, y], text }) {
+  function reviewTextLayout({ point: [x, y], text }) {
     const unit = displayUnit();
     context.save();
-    context.font = `600 ${7 * unit}px system-ui`;
-    context.textBaseline = "bottom";
-    context.lineJoin = "round";
-    context.lineWidth = 0.85 * unit;
-    context.strokeStyle = "#080808";
-    context.fillStyle = "#ff493d";
+    const height = 5.4 * unit;
+    const font = `600 ${height}px system-ui`;
+    context.font = font;
     const width = Math.min(context.measureText(text).width, size[0] - 4 * unit);
     const left = Math.max(2 * unit, Math.min(x, size[0] - width - 2 * unit));
-    const bottom = Math.max(9 * unit, Math.min(y, size[1] - 2 * unit));
+    const bottom = Math.max(height + 2 * unit, Math.min(y, size[1] - 2 * unit));
+    context.restore();
+    return { left, bottom, width, height, font };
+  }
+
+  function drawReviewText(note) {
+    const { left, bottom, width, font } = reviewTextLayout(note);
+    const { text } = note;
+    context.save();
+    context.font = font;
+    context.textBaseline = "bottom";
+    context.lineJoin = "round";
+    context.lineWidth = 0.75 * displayUnit();
+    context.strokeStyle = "#080808";
+    context.fillStyle = "#ff493d";
     context.strokeText(text, left, bottom, width);
     context.fillText(text, left, bottom, width);
     context.restore();
   }
 
-  function drawReviewMark(points, width = 4) {
+  function drawReviewArrow([start, end], width) {
+    if (!end) return;
+    const length = distance(start, end);
+    if (!length) return;
+    const unit = displayUnit(), thickness = width * unit;
+    const ux = (end[0] - start[0]) / length, uy = (end[1] - start[1]) / length;
+    const head = Math.min(length * 0.65, (6 + 2 * width) * unit);
+    const flank = head * 0.48;
+    const baseX = end[0] - ux * head, baseY = end[1] - uy * head;
+    const shaftX = end[0] - ux * head * 0.55, shaftY = end[1] - uy * head * 0.55;
+    context.save();
+    context.lineCap = context.lineJoin = "round";
+    context.strokeStyle = "#161415";
+    context.lineWidth = thickness + 1.6 * unit;
+    context.beginPath();
+    context.moveTo(...start);
+    context.lineTo(shaftX, shaftY);
+    context.stroke();
+    context.strokeStyle = REVIEW_COLOR;
+    context.lineWidth = thickness;
+    context.stroke();
+    context.beginPath();
+    context.moveTo(...end);
+    context.lineTo(baseX - uy * flank, baseY + ux * flank);
+    context.lineTo(baseX + uy * flank, baseY - ux * flank);
+    context.closePath();
+    context.strokeStyle = "#161415";
+    context.lineWidth = 1.6 * unit;
+    context.stroke();
+    context.fillStyle = REVIEW_COLOR;
+    context.fill();
+    context.restore();
+  }
+
+  function drawReviewMark(points, width = 4, kind) {
+    if (kind === "arrow") { drawReviewArrow(points, width); return; }
     if (points.length > 1) trace(points, REVIEW_COLOR, false, width * displayUnit());
     if (points.length === 1) {
       context.beginPath();
@@ -579,12 +633,12 @@ function start(catalog, role, training = null, web = null) {
 
   let lastFeedback;
   function refreshFeedbackPicker() {
-    const { id, review_marks: marks, review_text_notes: notes } = active();
+    const { id, review_marks: marks, review_mark_kinds: kinds, review_text_notes: notes } = active();
     if (lastFeedback && lastFeedback.id === id && lastFeedback.marks === marks && lastFeedback.notes === notes) return;
     lastFeedback = { id, marks, notes };
     const picker = $("feedbackItems");
     picker.replaceChildren();
-    (marks ?? []).forEach((_, index) => option(picker, "mark:" + index, "Красная пометка " + (index + 1)));
+    (marks ?? []).forEach((_, index) => option(picker, "mark:" + index, (kinds?.[index] === "arrow" ? "Стрелка " : "Красная пометка ") + (index + 1)));
     (notes ?? []).forEach((note, index) => option(picker, "text:" + index, note.text));
     picker.disabled = $("removeFeedbackItem").disabled = !picker.options.length;
     $("replaceFeedbackText").disabled = !picker.value.startsWith("text:");
@@ -603,6 +657,7 @@ function start(catalog, role, training = null, web = null) {
     const priorFeedback = web?.feedback?.get(activeId());
     const marks = active().review_marks ?? priorFeedback?.review_marks ?? [];
     const markWidths = active().review_mark_widths ?? priorFeedback?.review_mark_widths;
+    const markKinds = active().review_mark_kinds ?? priorFeedback?.review_mark_kinds;
     const textNotes = active().review_text_notes ?? priorFeedback?.review_text_notes ?? [];
     const drawingMode = mode === "draw" || holeFor >= 0;
     const markerAvailable = holeFor < 0 && isMarkerLabel($("kind").value);
@@ -621,10 +676,13 @@ function start(catalog, role, training = null, web = null) {
     if ($("placeReviewText")) {
       $("placeReviewText").setAttribute("aria-pressed", String(Boolean(pendingReviewText)));
       $("reviewMarkWidthValue").textContent = reviewWidth() + " пикс.";
-      $("undoReviewText").disabled = !textNotes.length;
+      $("undoReviewText").disabled = !textNotes.length || Boolean(drag);
+      if (!active().review_text_notes?.length) movingReviewText = false;
+      $("moveReviewText").disabled = !active().review_text_notes?.length || Boolean(drag);
+      $("moveReviewText").setAttribute("aria-pressed", String(movingReviewText));
+      $("markArrow").setAttribute("aria-pressed", String(marking === "arrow"));
     }
-    $("markReview").setAttribute("aria-pressed", String(marking));
-    $("markReview").textContent = marking ? "Закончить пометки" : "Пометить на снимке";
+    $("markReview").setAttribute("aria-pressed", String(marking === "line"));
     $("undoReviewMark").disabled = !marks.length || Boolean(drag);
     $("widthValue").textContent = $("width").value + " пикс.";
     $("pencilWidthValue").textContent = $("pencilWidth").value + " пикс.";
@@ -655,8 +713,10 @@ function start(catalog, role, training = null, web = null) {
     $("showOriginal").setAttribute("aria-pressed", String(original));
     $("showOriginal").textContent = original ? "Показать разметку" : "Показать оригинал";
     $("showUnmarked").setAttribute("aria-pressed", String(showUnmarked && !original));
-    canvas.style.cursor = original ? "default" : marking || pendingReviewText || drawingMode || copyingHole ? "crosshair" : "pointer";
+    canvas.style.cursor = original ? "default" : movingReviewText ? (drag?.reviewText ? "grabbing" : "move") : marking || pendingReviewText || drawingMode || copyingHole ? "crosshair" : "pointer";
     $("drawingHint").textContent = pendingReviewText ? "Щёлкни на снимке, чтобы поставить подпись."
+      : movingReviewText ? "Возьми подпись и перетащи её по снимку."
+      : marking === "arrow" ? "Протяни от начала стрелки к её острию."
       : marking ? "Нажми или проведи красным по месту, которое нужно проверить."
       : reviewing ? "Нажми на контур, чтобы найти его в списке."
       : copyingHole ? "Выбери метку справа и щёлкни внутри просвета."
@@ -685,10 +745,11 @@ function start(catalog, role, training = null, web = null) {
     if (focus) trace(focus.points, activeCategory === focus.label ? "#ffdb70" : SELECTION_COLOR,
       !focus.stroke_width, focus.stroke_width, Boolean(edit), focus.holes, true);
     if ($("showReviewMarks").checked) {
-      marks.forEach((points, index) => drawReviewMark(points, markWidths?.[index]));
-      textNotes.forEach(drawReviewText);
+      marks.forEach((points, index) => drawReviewMark(points, markWidths?.[index], markKinds?.[index]));
+      textNotes.forEach((note, index) => drawReviewText(drag?.reviewText?.index === index
+        ? { ...note, point: drag.reviewText.preview } : note));
     }
-    if (marking) { drawReviewMark(drawing, reviewWidth()); return; }
+    if (marking) { drawReviewMark(drawing, reviewWidth(), marking); return; }
     const shade = holeFor >= 0 ? SELECTION_COLOR : LABELS[$("kind").value][1];
     const width = marker ? Number($("width").value) : pencil ? Number($("pencilWidth").value) * displayUnit() : 0;
     trace(drawing, shade, false, editingDraft ? 0 : width, editingDraft || (!marker && !pencil && !fill));
@@ -699,6 +760,7 @@ function start(catalog, role, training = null, web = null) {
   function openImage() {
     web?.trackScene?.();
     pendingReviewText = "";
+    movingReviewText = false;
     if ($("reviewTextInput")) $("reviewTextInput").value = "";
     interactions?.reset();
     imageLoaded = false;
@@ -940,7 +1002,8 @@ function start(catalog, role, training = null, web = null) {
     draftHistory.length = draftRedo.length = 0;
     edit = drag = null;
     holeFor = -1;
-    marking = false;
+    marking = movingReviewText = false;
+    pendingReviewText = "";
     $("clipped").checked = false;
     message(wasEditing ? "Правка отменена." : wasDrawing ? "Контур отменён." : "");
     draw();
@@ -1200,6 +1263,21 @@ function start(catalog, role, training = null, web = null) {
   canvas.onpointerdown = event => {
     if (!imageLoaded || original || event.button !== 0 || drag) return;
     const point = canvasPoint(event);
+    if (movingReviewText) {
+      const padding = 2 * displayUnit();
+      const index = (active().review_text_notes ?? []).findLastIndex(note => {
+        const { left, bottom, width, height } = reviewTextLayout(note);
+        return point[0] >= left - padding && point[0] <= left + width + padding &&
+          point[1] >= bottom - height - padding && point[1] <= bottom + padding;
+      });
+      if (index < 0) { message("Нажми прямо на подпись, которую хочешь переместить."); return; }
+      const anchor = active().review_text_notes[index].point;
+      const { left, bottom } = reviewTextLayout(active().review_text_notes[index]);
+      drag = { id: event.pointerId, reviewText: { index, start: point, anchor, visible: [left, bottom], preview: anchor } };
+      canvas.setPointerCapture(event.pointerId);
+      draw();
+      return;
+    }
     if (pendingReviewText) {
       const entry = active();
       const notes = entry.review_text_notes || [];
@@ -1265,12 +1343,20 @@ function start(catalog, role, training = null, web = null) {
     draw();
   };
 
+  function movedReviewAnchor({ start, anchor, visible }, point) {
+    if (distance(start, point) < displayUnit() * 0.5) return anchor;
+    return visible.map((coordinate, axis) => Math.max(0,
+      Math.min(size[axis], coordinate + point[axis] - start[axis])));
+  }
+
   canvas.onpointermove = event => {
     if (!drag || drag.id !== event.pointerId) return;
     const point = canvasPoint(event);
     if (editingDraft) moveVertex(drawing, draftVertex.index, point, neighboringContours(holeFor));
     else if (edit) moveVertex(editRing(edit.vertex.ring), edit.vertex.index, point, neighboringContours(edit.index),
       (edit.contour.stroke_width || 0) / 2, !edit.contour.stroke_width);
+    else if (drag.reviewText) drag.reviewText.preview = movedReviewAnchor(drag.reviewText, point);
+    else if (drag.reviewMark && marking === "arrow") drawing = [drawing[0], point];
     else if (drag.reviewMark) addPoint(point, 0.65);
     else extendOutline(point, 0.65);
     draw();
@@ -1278,7 +1364,7 @@ function start(catalog, role, training = null, web = null) {
 
   canvas.onpointerup = event => {
     if (!drag || drag.id !== event.pointerId) return;
-    const { reviewMark, previous, draftPrevious, resumed } = drag;
+    const { reviewText, reviewMark, previous, draftPrevious, resumed } = drag;
     drag = null;
     if (draftPrevious) {
       if (JSON.stringify(drawing) !== JSON.stringify(draftPrevious)) remember(draftHistory, draftPrevious);
@@ -1290,14 +1376,30 @@ function start(catalog, role, training = null, web = null) {
       draw();
       return;
     }
+    if (reviewText) {
+      const point = movedReviewAnchor(reviewText, canvasPoint(event));
+      if (distance(point, reviewText.anchor) > 0) {
+        const entry = active();
+        save({ ...entry, review_text_notes: entry.review_text_notes.map((note, index) =>
+          index === reviewText.index ? { ...note, point } : note) });
+        message("Подпись перемещена.");
+      }
+      draw();
+      return;
+    }
     if (reviewMark) {
-      addPoint(canvasPoint(event), 0);
-      const entry = active();
-      const review_marks = [...(entry.review_marks || []), simplify(drawing)];
+      const end = canvasPoint(event), arrow = marking === "arrow";
+      if (!arrow) addPoint(end, 0);
+      const points = arrow ? [drawing[0], end] : simplify(drawing);
       drawing = [];
-      message("Пометка сохранена.");
-      const widths = entry.review_mark_widths ?? (entry.review_marks || []).map(() => 4);
-      save({ ...entry, review_marks, review_mark_widths: [...widths, reviewWidth()] }); draw();
+      if (arrow && distance(...points) < 3 * displayUnit()) { draw(); return; }
+      const entry = active(), marks = entry.review_marks ?? [];
+      const widths = entry.review_mark_widths ?? marks.map(() => 4);
+      const kinds = entry.review_mark_kinds ?? marks.map(() => "line");
+      save({ ...entry, review_marks: [...marks, points], review_mark_widths: [...widths, reviewWidth()],
+        review_mark_kinds: [...kinds, marking] });
+      message(arrow ? "Стрелка сохранена." : "Пометка сохранена.");
+      draw();
       return;
     }
     extendOutline(canvasPoint(event));
@@ -1511,13 +1613,15 @@ function start(catalog, role, training = null, web = null) {
       if (!drag) { editingDraft = true; draw(); }
       return;
     }
-    if (reviewing || mode === next) return;
+    if (reviewing || (mode === next && !marking && !movingReviewText && !pendingReviewText)) return;
     const hadEdit = Boolean(edit);
     if (next === "edit" && suggestion) cancel();
     if ((edit && !saveEdit()) || !canNavigate()) return;
     copyingHole = false;
     regionRequest = null;
     mode = next;
+    marking = movingReviewText = false;
+    pendingReviewText = "";
     if (!hadEdit) message("");
     draw();
   }
@@ -1526,6 +1630,8 @@ function start(catalog, role, training = null, web = null) {
   $("modeEdit").onclick = () => setMode("edit");
   $("copyHole").onclick = () => {
     if (!imageLoaded || reviewing || (edit && !saveEdit()) || !canNavigate()) return;
+    marking = movingReviewText = false;
+    pendingReviewText = "";
     copyingHole = !copyingHole;
     if (copyingHole && original) original = false;
     draw();
@@ -1551,6 +1657,8 @@ function start(catalog, role, training = null, web = null) {
     if (edit && !saveEdit()) return;
     if (!canNavigate()) return;
     copyingHole = false;
+    marking = movingReviewText = false;
+    pendingReviewText = "";
     holeFor = selected;
     $("fillHoleNow").checked = false;
     $("holeFillKind").value = "";
@@ -1684,7 +1792,7 @@ function start(catalog, role, training = null, web = null) {
       draw();
       return;
     }
-    if (event.key === "Escape" && (suggestion || edit || drag || drawing.length || marking || copyingHole || holeFor >= 0)) {
+    if (event.key === "Escape" && (suggestion || edit || drag || drawing.length || marking || movingReviewText || pendingReviewText || copyingHole || holeFor >= 0)) {
       event.preventDefault();
       cancel();
     }
@@ -1727,7 +1835,7 @@ function start(catalog, role, training = null, web = null) {
       const entry = active();
       const without = items => items?.filter((_, slot) => slot !== Number(index));
       if (type === "mark") save({ ...entry, review_marks: without(entry.review_marks),
-        review_mark_widths: without(entry.review_mark_widths) });
+        review_mark_widths: without(entry.review_mark_widths), review_mark_kinds: without(entry.review_mark_kinds) });
       if (type === "text") save({ ...entry, review_text_notes: without(entry.review_text_notes) });
       draw();
     };
@@ -1741,28 +1849,38 @@ function start(catalog, role, training = null, web = null) {
       draw();
     };
     $("clearFeedback").onclick = () => {
-      marking = false;
+      marking = movingReviewText = false;
       pendingReviewText = "";
-      save({ ...active(), review_marks: [], review_mark_widths: [], review_text_notes: [] });
+      save({ ...active(), review_marks: [], review_mark_widths: [], review_mark_kinds: [], review_text_notes: [] });
       $("reviewNote").value = "";
       $("reviewNote").oninput();
       draw();
     };
   }
   $("showReviewMarks").onchange = draw;
-  $("markReview").onclick = () => {
+  function selectReviewMark(kind) {
     if (!canReview || !imageLoaded || !canNavigate()) return;
     pendingReviewText = "";
-    marking = !marking;
-    if (marking) $("showReviewMarks").checked = true;
+    movingReviewText = false;
+    marking = marking === kind ? false : kind;
+    if (marking) activateReviewTool();
     draw();
-  };
+  }
+  function activateReviewTool() {
+    copyingHole = false;
+    $("showReviewMarks").checked = true;
+    if (original) $("showOriginal").click();
+    canvas.focus({ preventScroll: true });
+  }
+  $("markReview").onclick = () => selectReviewMark("line");
+  if ($("markArrow")) $("markArrow").onclick = () => selectReviewMark("arrow");
   $("undoReviewMark").onclick = () => {
     if (!canReview || !canNavigate()) return;
     const entry = active();
     if (!entry.review_marks?.length) return;
     save({ ...entry, review_marks: entry.review_marks.slice(0, -1),
-      review_mark_widths: entry.review_mark_widths?.slice(0, -1) }); draw();
+      review_mark_widths: entry.review_mark_widths?.slice(0, -1),
+      review_mark_kinds: entry.review_mark_kinds?.slice(0, -1) }); draw();
   };
   if ($("placeReviewText")) {
     $("reviewMarkWidth").oninput = draw;
@@ -1771,10 +1889,16 @@ function start(catalog, role, training = null, web = null) {
       const input = $("reviewTextInput");
       pendingReviewText = input.value.trim();
       if (!pendingReviewText) { input.focus(); return; }
+      marking = movingReviewText = false;
+      activateReviewTool();
+      draw();
+    };
+    $("moveReviewText").onclick = () => {
+      if (!canReview || !imageLoaded || !canNavigate() || !active().review_text_notes?.length) return;
+      movingReviewText = !movingReviewText;
+      pendingReviewText = "";
       marking = false;
-      $("showReviewMarks").checked = true;
-      if (original) $("showOriginal").click();
-      canvas.focus();
+      if (movingReviewText) activateReviewTool();
       draw();
     };
     $("undoReviewText").onclick = () => {

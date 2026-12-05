@@ -73,7 +73,9 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       ...firstClock, frames: [{ id: 'S001', ms: 1100 }] } });
     await call('groups/01-01/claim', { token: second, method: 'POST', status: 409 });
     await call('groups/01-01', { token: second, status: 403 });
-    const oldJson = annotationBundle(groups[0], [coveredEntry('S001')]);
+    const frameWithMeadow = coveredEntry('S001', 285);
+    frameWithMeadow.polygons.push({ label: 'meadow', clipped: true, points: [[285, 0], [300, 0], [300, 300], [285, 300]] });
+    const oldJson = annotationBundle(groups[0], [frameWithMeadow]);
     const revised = await call('groups/01-01/draft', { token: worker, method: 'PUT', body: { revision: one.revision, annotations: oldJson } });
     await call('groups/01-01/draft', { token: worker, method: 'PUT', body: { revision: one.revision, annotations: oldJson }, status: 409 });
     const insufficient = await call('groups/01-01/submit', { token: worker, method: 'PUT', body: {
@@ -89,9 +91,10 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.deepEqual(review.sceneTime, { S001: 2100 });
     await call('groups/01-01/time', { token: worker, method: 'POST', body: firstClock, status: 403 });
     const reviewed = structuredClone(oldJson);
-    reviewed.images[0].polygons[0].points[1] = [295, 2];
+    reviewed.images[0].polygons[0].points[1] = [280, 2];
     reviewed.images[0].review_marks = [[[10, 10], [40, 40]]];
     reviewed.images[0].review_mark_widths = [2];
+    reviewed.images[0].review_mark_kinds = ['arrow'];
     reviewed.images[0].review_text_notes = [{ point: [40, 40], text: 'Сверь границу' }];
     reviewed.images[0].qa_review = { status: 'changes_requested', note: 'Проверь угол.' };
     await call('groups/01-01/review', { token: supervisor, method: 'PUT', body: {
@@ -100,8 +103,11 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       revision: review.revision, annotations: reviewed, verdict: 'returned', note: 'Проверь угол.' } });
     const editable = await call('groups/01-01', { token: admin });
     assert.equal(editable.canEditFeedback, true);
-    const feedback = { revision: editable.revision, note: '', images: [{ id: 'S001', review_marks: [], review_mark_widths: [],
-      review_text_notes: reviewed.images[0].review_text_notes, comment: 'Уточни границу.', polygons: [] }] };
+    assert.deepEqual(editable.annotations.images[0].review_mark_kinds, ['arrow']);
+    assert.equal(editable.annotations.images[0].polygons[1].label, 'meadow');
+    const movedNotes = [{ point: [45, 50], text: 'Сверь границу' }];
+    const feedback = { revision: editable.revision, note: '', images: [{ id: 'S001', review_marks: [[[10, 10], [30, 60]]],
+      review_mark_widths: [3], review_mark_kinds: ['arrow'], review_text_notes: movedNotes, comment: 'Уточни границу.', polygons: [] }] };
     await call('groups/01-01/feedback', { token: supervisor, method: 'PATCH', body: feedback, status: 403 });
     await call('groups/01-01/feedback', { token: admin, method: 'PATCH', body: feedback });
     await call('groups/01-01/feedback', { token: admin, method: 'PATCH', body: feedback, status: 409 });
@@ -109,11 +115,12 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.equal(rework.status, 'returned');
     assert.equal(rework.annotations.images[0].reviewed, false);
     assert.equal(rework.annotations.images[0].feedback_note, 'Уточни границу.');
-    assert.deepEqual(rework.annotations.images[0].review_mark_widths, []);
-    assert.deepEqual(rework.annotations.images[0].review_marks, []);
-    assert.deepEqual(rework.annotations.images[0].review_text_notes, reviewed.images[0].review_text_notes);
+    assert.deepEqual(rework.annotations.images[0].review_mark_widths, [3]);
+    assert.deepEqual(rework.annotations.images[0].review_mark_kinds, ['arrow']);
+    assert.deepEqual(rework.annotations.images[0].review_marks, [[[10, 10], [30, 60]]]);
+    assert.deepEqual(rework.annotations.images[0].review_text_notes, movedNotes);
     assert.equal(rework.sceneTime, undefined);
-    assert.deepEqual(rework.annotations.images[0].polygons[0].points[1], [295, 2]);
+    assert.deepEqual(rework.annotations.images[0].polygons[0].points[1], [280, 2]);
     const returnedView = await call('groups/01-01', { token: admin });
     assert.equal(returnedView.readOnly, true);
     assert.equal(returnedView.canEditFeedback, false);
@@ -130,6 +137,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     await call('groups/01-01/submit', { token: worker, method: 'PUT', body: { revision: rework.revision, annotations: rework.annotations } });
     review = await call('groups/01-01', { token: supervisor });
     assert.deepEqual(review.sceneTime, { S001: 3350 });
+    assert.equal(review.annotations.images[0].review_mark_kinds, undefined);
     reviewed.images[0].qa_review = { status: 'accepted', note: '' };
     await call('groups/01-01/review', { token: supervisor, method: 'PUT', body: { revision: review.revision, annotations: reviewed, verdict: 'accepted' } });
     assert(!(await call('groups', { token: worker })).some(group => group.id === '01-01'));
