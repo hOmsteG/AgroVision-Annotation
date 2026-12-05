@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgroVision · Быстрые вопросы</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.4 system-ui, sans-serif; color: #edf1f6; background: #15191f; }
+    * { box-sizing: border-box; }
+    body { max-width: 1120px; margin: auto; padding: 22px; }
+    header { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+    h1 { margin: 0 0 14px; font-size: 24px; }
+    h2 { margin: 0; font-size: 20px; }
+    main { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 300px; }
+    section, aside { background: #20262e; border: 1px solid #3b4655; border-radius: 12px; padding: 14px; }
+    aside { display: grid; align-content: start; gap: 12px; }
+    .scene { position: relative; margin: 0 auto; width: min(100%, 68vh); aspect-ratio: 1; }
+    #scene { width: 100%; height: 100%; display: block; object-fit: contain; }
+    #target { position: absolute; border: 2px solid #ffcd89; outline: 1px solid #322319; pointer-events: none; }
+    #crop { border: 1px solid #526178; border-radius: 6px; width: min(100%, 160px); height: auto; image-rendering: pixelated; }
+    p { margin: 0; color: #bbc9dc; }
+    #choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    #choices button { text-align: left; }
+    [hidden] { display: none !important; }
+    #boundaryHelp { padding: 10px; border: 1px solid #a98a55; border-radius: 7px; background: #3a3026; color: #f6e2bb; font-size: 14px; }
+    #mixedForm { display: grid; gap: 8px; }
+    #shareRows { display: grid; gap: 6px; }
+    .share { display: grid; grid-template-columns: minmax(0, 1fr) 66px 33px; gap: 5px; }
+    .share select, .share input { min-width: 0; width: 100%; font: inherit; color: inherit; background: #252f3d; border: 1px solid #53647c; border-radius: 6px; padding: 5px; }
+    .share button { padding: 5px; }
+    #shareHint { font-size: 14px; }
+    #scenePicker { display: grid; gap: 4px; }
+    #sceneChoice { font: inherit; color: inherit; background: #2c3747; border: 1px solid #53647c; border-radius: 7px; padding: 6px; width: 100%; }
+    button { font: inherit; color: inherit; background: #2c3747; border: 1px solid #53647c; border-radius: 7px; padding: 7px 10px; cursor: pointer; }
+    button:hover:not(:disabled), button:focus-visible { border-color: #cadbff; }
+    button[aria-pressed="true"], #export { background: #405779; border-color: #a0b7db; }
+    button:disabled { opacity: .43; cursor: default; }
+    .nav { display: flex; justify-content: space-between; gap: 6px; }
+    #status { min-height: 1.4em; color: #d3e0f8; }
+    .credit { margin-top: 14px; font-size: 13px; }
+    @media(max-width: 720px) { main { grid-template-columns: 1fr; } body { padding: 12px; } }
+  </style>
+</head>
+<body data-role="quick"><p style="background:#8b4817;color:white;padding:12px;font-weight:800">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</p>
+  <header><h1>Быстрые вопросы</h1><p><span id="batchName">Набор 05</span> · <span id="progress"></span></p></header>
+  <main>
+    <section aria-label="Снимок с отмеченным участком">
+      <div class="scene"><img id="scene" alt="Спутниковый снимок"><span id="target" aria-hidden="true"></span></div>
+      <p id="location" class="credit"></p>
+    </section>
+    <aside aria-label="Вопрос и варианты ответа">
+      <label id="scenePicker" hidden>Снимок <select id="sceneChoice"></select></label>
+      <label>Тип вопросов <select id="questionMode">
+        <option value="main">Площадь и межи</option>
+        <option value="present">Что есть в рамке</option>
+        <option value="absent">Чего нет в рамке</option>
+      </select></label>
+      <h2 id="question"></h2>
+      <p id="boundaryHelp" hidden><strong>Межа разделяет два соседних поля.</strong> Например, это полоса травы или заметная смена рисунка посевов. Межа может быть видна даже если в рамку попали дорога или дома. Переход от поля к воде, лесу или застройке сам по себе межей не считается. Если непонятно, где проходит граница, выбери «Неясно».</p>
+      <p id="coverHelp" class="credit" hidden>Необрабатываемое поле — луг или открытый заросший участок без видимых признаков обработки.</p>
+      <canvas id="crop" aria-label="Участок внутри рамки"></canvas>
+      <div id="choices"></div>
+      <button id="saveSelection" hidden></button>
+      <button id="editShares" hidden>Указать доли</button>
+      <form id="mixedForm" hidden aria-label="Примерные доли внутри рамки">
+        <p class="credit" style="margin: 0">Например, 60% поля и 40% леса.</p>
+        <div id="shareRows"></div>
+        <p id="shareHint" role="status"></p>
+        <button type="button" id="addShare">Добавить класс</button>
+        <div class="nav"><button type="submit" id="saveShares">Сохранить доли</button><button type="button" id="cancelShares">Отмена</button></div>
+      </form>
+      <div class="nav"><button id="prev">Назад</button><button id="next">Дальше</button></div>
+      <button id="export">Сохранить ответы</button>
+      <button id="import">Открыть ответы</button>
+      <input id="answerFile" type="file" accept=".json,application/json" hidden>
+      <p id="status" role="status"></p>
+    </aside>
+  </main>
+  <p class="credit" id="credits">Обработанные данные Copernicus Sentinel за 2025 год · Element 84 Earth Search</p>
+  <script src="questions.js"></script>
+</body>
+</html>

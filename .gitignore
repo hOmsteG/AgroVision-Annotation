@@ -1,0 +1,9 @@
+runtime/
+.env
+.env.*
+*.db
+*.db-*
+node_modules/
+site/api-config.js
+graphify-out/
+__pycache__/

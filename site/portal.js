@@ -1,0 +1,416 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const roleNames = { admin: 'Администратор', reviewer: 'Проверяющий', annotator: 'Разметчик' };
+const stateNames = { available: 'Доступна', working: 'В работе', submitted: 'На проверке', returned: 'На доработку', accepted: 'Принята' };
+const apiBase = window.AGRO_API;
+let token = '', user, tab = '', editor, noticeTimer, notices = [], navigation = 0;
+const configured = typeof apiBase === 'string' && (apiBase === '' && ['localhost', '127.0.0.1'].includes(location.hostname) ||
+  apiBase.startsWith('https://'));
+
+function node(tag, text = '', className = '') {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+function notice(message, error = false) {
+  const feedback = $('status');
+  feedback.textContent = message;
+  feedback.classList.toggle('error', error);
+  feedback.hidden = !message;
+  clearTimeout(noticeTimer);
+  if (message && !error) noticeTimer = setTimeout(() => { feedback.hidden = true; }, 4500);
+}
+
+async function send(path, method = 'GET', data, raw = false) {
+  if (!configured) throw new Error('Сервер сайта ещё не подключён.');
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(apiBase + path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.');
+  }
+  return raw ? response.blob() : response.json();
+}
+
+function button(label, action, primary = false) {
+  const value = node('button', label, primary ? 'primary' : '');
+  value.type = 'button';
+  value.onclick = async () => {
+    if (value.disabled) return;
+    value.disabled = true;
+    try { await action(); }
+    catch (error) { notice(error.message, true); }
+    finally { value.disabled = false; }
+  };
+  return value;
+}
+
+function setUser(account) {
+  user = account;
+  $('loginPage').hidden = Boolean(user);
+  $('changePage').hidden = !user?.change_password;
+  $('workspace').hidden = !user || Boolean(user.change_password);
+  $('profile').hidden = !user;
+  if (!user) return;
+  $('profileName').textContent = user.name;
+  $('profileRole').textContent = roleNames[user.role];
+  $('nav').querySelector('[data-tab=accounts]').hidden = user.role !== 'admin';
+  $('nav').querySelector('[data-tab=training]').hidden = user.role !== 'annotator';
+  $('nav').querySelector('[data-tab=quick]').disabled = user.role === 'annotator' && !user.trained;
+  if (!user.change_password) void go(user.role === 'annotator' && !user.trained ? 'training' : 'groups');
+}
+
+async function updateNotices() {
+  if (!token || !user || user.change_password) return;
+  const observer = token;
+  const result = await send('/api/notifications');
+  if (token !== observer) return;
+  const incoming = notices[0]?.id !== result[0]?.id;
+  notices = result;
+  const count = notices.filter(item => !item.seen).length;
+  $('unread').textContent = count;
+  $('unread').hidden = !count;
+  if (tab === 'notifications') showNotifications();
+  if (incoming && tab === 'groups' && !editor) {
+    const context = navigation;
+    const groups = await send('/api/groups');
+    if (context === navigation && !editor) showGroups(groups);
+  }
+}
+
+function pane(title, description = '') {
+  const section = document.createDocumentFragment();
+  section.append(node('h1', title));
+  if (description) section.append(node('p', description, 'muted'));
+  $('main').replaceChildren(section);
+  $('main').classList.remove('tool');
+}
+
+function tile(title, description, actions) {
+  const row = node('article', '', 'tile');
+  const copy = node('div');
+  copy.append(node('h2', title));
+  if (description) copy.append(node('p', description, 'muted'));
+  const box = node('div', '', 'actions');
+  box.append(...actions);
+  row.append(copy, box);
+  return row;
+}
+
+function showGroups(groups) {
+  const annotate = user.role === 'annotator';
+  pane(annotate ? 'Группы снимков' : 'Очередь проверки', annotate ? 'Можно взять одну группу. Следующая станет доступна после приёмки.' : 'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.');
+  if (annotate && !user.trained) {
+    $('main').append(tile('Сначала пройди обучение', 'После итогового задания откроется очередь групп.', [button('К обучению', () => go('training'), true)]));
+    return;
+  }
+  const current = annotate && groups.find(item => item.status !== 'available');
+  const rows = node('div', '', 'table');
+  for (const group of groups) {
+    if (current && group.id !== current.id) continue;
+    const status = node('span', stateNames[group.status], 'tag ' + group.status);
+    const actions = [status];
+    if (group.status === 'accepted') {
+      actions.push(button('Выгрузить JSON', async () => download(await send('/api/exports/' + group.id, 'GET', undefined, true), 'agrovision_review_' + group.id + '.json')));
+    } else if (group.status !== 'submitted' || !annotate) {
+      if (group.status === 'available') {
+        actions.push(button('Взять группу', async () => {
+          if (!confirm(`Взять «${group.name}»?`)) return;
+          await send('/api/groups/' + group.id + '/claim', 'POST');
+          await openEditor(group.id);
+        }, true));
+      } else if (group.status === 'submitted' || annotate) {
+        actions.push(button(group.status === 'submitted' ? 'Проверить' : 'Открыть', () => openEditor(group.id), true));
+      }
+    }
+    if (user.role === 'admin' && ['working', 'returned'].includes(group.status)) {
+      actions.push(button('Освободить', async () => {
+        if (!confirm('Освободить группу? Текущая разметка останется в истории. Новый разметчик начнёт заново.')) return;
+        await send('/api/groups/' + group.id + '/release', 'POST');
+        await go('groups');
+      }));
+    }
+    const message = group.note || (group.owner ? `${group.size} снимков · ${group.owner}` : `${group.size} снимков`);
+    rows.append(tile(group.name, message, actions));
+  }
+  if (!rows.children.length) rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
+  $('main').append(rows);
+}
+
+function download(file, name) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function envelope(mainTitle, framePath, actions) {
+  $('main').classList.add('tool');
+  const toolbar = node('div', '', 'tool-bar');
+  toolbar.append(node('h1', mainTitle), ...actions);
+  const frame = document.createElement('iframe');
+  frame.title = mainTitle;
+  frame.src = framePath;
+  $('main').replaceChildren(toolbar, frame);
+  return frame;
+}
+
+async function openEditor(id) {
+  const info = await send('/api/groups/' + id);
+  if (!info.writable) { await go('groups'); return; }
+  const status = node('small', 'Открытие снимков…');
+  let pending = null, timer, saving, ending = false;
+  const project = { catalog: info.catalog, annotations: info.annotations, review: info.review,
+    image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)),
+    feedback: new Map((info.annotations?.images || []).map(item => [item.id, item])),
+    save(annotations) {
+      if (ending) return;
+      pending = structuredClone(annotations);
+      status.textContent = 'Есть изменения';
+      clearTimeout(timer);
+      timer = setTimeout(() => { void flush().catch(() => {}); }, 650);
+    },
+  };
+  function flush() {
+    clearTimeout(timer);
+    if (saving) return saving;
+    saving = (async () => {
+      while (pending) {
+        const annotations = pending;
+        pending = null;
+        try {
+          const saved = await send('/api/groups/' + id + '/draft', 'PUT', { revision: info.revision, annotations });
+          info.revision = saved.revision;
+          status.textContent = 'Сохранено на сайте';
+        } catch (error) {
+          pending ??= annotations;
+          status.textContent = 'Изменения не сохранены';
+          notice(error.message, true);
+          throw error;
+        }
+      }
+    })().finally(() => { saving = null; });
+    return saving;
+  }
+  async function finish(verdict) {
+    const annotations = project.collect();
+    const isReturn = verdict === 'returned';
+    if (isReturn && !reviewNote.value.trim()) throw new Error('Напиши, что нужно исправить во всей группе.');
+    if (!confirm(isReturn ? 'Вернуть группу разметчику?' : verdict ? 'Принять всю группу?' : 'Отправить группу на проверку?')) return;
+    ending = true;
+    frame.inert = true;
+    const actions = [...$('main').querySelectorAll('.tool-bar button')];
+    actions.forEach(item => { item.disabled = true; });
+    try {
+      await flush();
+      await send('/api/groups/' + id + (verdict ? '/review' : '/submit'), 'PUT',
+        { revision: info.revision, annotations, verdict, note: reviewNote.value });
+      editor = null;
+      await go('groups');
+      notice(verdict ? `Группа ${stateNames[verdict].toLowerCase()}.` : 'Группа отправлена на проверку.');
+    } finally {
+      ending = false;
+      frame.inert = false;
+      actions.forEach(item => { item.disabled = false; });
+    }
+  }
+  const actions = [status, button('К списку', () => go('groups'))];
+  const reviewNote = document.createElement('textarea');
+  reviewNote.maxLength = 1000;
+  reviewNote.placeholder = 'Общее замечание к группе';
+  reviewNote.setAttribute('aria-label', 'Общее замечание к группе');
+  if (info.review) actions.push(reviewNote, button('Вернуть', () => finish('returned')), button('Принять группу', () => finish('accepted'), true));
+  else actions.push(button('Отправить на проверку', () => finish(), true));
+  window.agroEditor = project;
+  const frame = envelope(info.name + (info.review ? ' · Проверка' : info.status === 'returned' ? ' · На доработку' : ''), 'editor/index.html', actions);
+  frame.addEventListener('load', () => { status.textContent = 'Изменения сохраняются автоматически'; }, { once: true });
+  editor = { async leave() { if (ending) throw new Error('Дождись отправки группы.'); project.collect?.(); await flush(); },
+    changed: () => ending || Boolean(pending || saving || frame.contentWindow?.annotationHasPendingWork?.()) };
+}
+
+function showTraining() {
+  window.agroTrainingPrefix = 'web-course/' + user.id + '/';
+  window.agroCheckLesson = (id, entry, roundTrip) => send('/api/training/' + id, 'POST', { entry, roundTrip });
+  const frame = envelope('Обучение разметчиков', 'training/index.html', [
+    user.trained ? node('span', 'Курс зачтён', 'tag') : button('Зачесть курс', async () => {
+      const snapshot = frame.contentWindow.portalTrainingSnapshot?.();
+      if (!snapshot) throw new Error('Дождись открытия уроков.');
+      user = await send('/api/training', 'POST', snapshot);
+      $('nav').querySelector('[data-tab=quick]').disabled = false;
+      await go('groups');
+      notice('Обучение зачтено. Можно брать группу.');
+    }, true),
+  ]);
+}
+
+async function showQuick(context) {
+  const responses = await send('/api/quick');
+  if (context !== navigation) return;
+  let queue = Promise.resolve();
+  const unsaved = new Map();
+  async function flush(report) {
+    if (!unsaved.size) return;
+    const answers = [...unsaved.values()];
+    try {
+      await send('/api/quick', 'PUT', { schema: 'agrovision-quick-labels-v1', package_id: responses.catalog.id, pack: 5, answers });
+      for (const answer of answers) if (unsaved.get(answer.id) === answer) unsaved.delete(answer.id);
+      report('Ответы записаны на сайте.');
+    } catch (error) { report(error.message); throw error; }
+  }
+  window.agroQuick = { ...responses,
+    image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)),
+    save(data, report) {
+      data.answers.forEach(answer => unsaved.set(answer.id, answer));
+      queue = queue.catch(() => {}).then(() => flush(report));
+      void queue.catch(() => {});
+    },
+  };
+  const frame = envelope('Быстрые вопросы', 'quick/index.html', [node('span', 'БЕТА · НЕ ОПЛАЧИВАЕТСЯ', 'beta')]);
+  editor = { async leave() { await queue.catch(() => {}); await flush(message => notice(message)); },
+    changed: () => Boolean(unsaved.size || frame.contentWindow?.annotationHasPendingWork?.()) };
+}
+
+function showNotifications() {
+  pane('Уведомления');
+  const labels = { submitted: 'Поступила на проверку', accepted: 'Принята', returned: 'Возвращена на доработку', released: 'Освобождена администратором' };
+  const rows = node('div', '', 'table');
+  for (const item of notices) {
+    rows.append(tile(`${item.group} · ${labels[item.kind]}`, new Date(item.created).toLocaleString('ru-RU'),
+      item.seen ? [] : [node('span', 'Новое', 'tag')]));
+  }
+  if (!rows.children.length) rows.append(node('p', 'Новых событий пока нет.', 'muted'));
+  else $('main').append(button('Отметить прочитанными', async () => { await send('/api/notifications', 'POST'); await updateNotices(); }));
+  $('main').append(rows);
+}
+
+function showTemporary(temporary) {
+  if (!temporary) return;
+  $('oneTimePassword').textContent = temporary;
+  $('secretDialog').showModal();
+}
+
+function showAccounts(accounts) {
+  pane('Аккаунты', 'Создавай аккаунты, меняй роли и блокируй доступ.');
+  $('main').append($('accountsTemplate').content.cloneNode(true));
+  $('newAccount').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('button');
+    submit.disabled = true;
+    try {
+      const { temporary } = await send('/api/accounts', 'POST', Object.fromEntries(new FormData(form)));
+      await go('accounts');
+      showTemporary(temporary);
+    } catch (error) { notice(error.message, true); }
+    finally { submit.disabled = false; }
+  };
+  $('accountList').className = 'table';
+  for (const account of accounts) {
+    const editor = node('div', '', 'account-edit');
+    const name = node('input');
+    name.value = account.name;
+    name.maxLength = 120;
+    const role = node('select');
+    for (const [code, title] of Object.entries(roleNames)) role.add(new Option(title, code));
+    role.value = account.role;
+    const active = node('input');
+    active.type = 'checkbox';
+    active.checked = account.active;
+    role.disabled = active.disabled = account.id === user.id;
+    for (const [title, control] of [['Имя', name], ['Роль', role], ['Активен', active]]) {
+      const label = node('label', title);
+      label.append(control);
+      editor.append(label);
+    }
+    const save = button('Сохранить', async () => {
+      await send('/api/accounts/' + account.id, 'PATCH', { name: name.value, role: role.value, active: active.checked });
+      await go('accounts');
+      notice('Настройки аккаунта сохранены.');
+    });
+    editor.append(save);
+    if (account.id !== user.id) editor.append(button('Сбросить пароль', async () => {
+      if (!confirm(`Сбросить пароль для ${account.login}?`)) return;
+      showTemporary((await send('/api/accounts/' + account.id, 'PATCH', { reset: true })).temporary);
+    }));
+    const training = account.role === 'annotator' ? (account.trained ? ' · Курс пройден' : ' · Курс ещё не пройден') : '';
+    $('accountList').append(tile(account.login, roleNames[account.role] + training, [editor]));
+  }
+}
+
+async function go(page) {
+  try {
+    if (editor) await editor.leave();
+    editor = null;
+    window.agroEditor = window.agroQuick = null;
+    tab = page;
+    const context = ++navigation;
+    for (const item of $('nav').querySelectorAll('button')) {
+      if (item.dataset.tab === page) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    }
+    notice('');
+    if (page === 'training') showTraining();
+    if (page === 'quick') { pane('Быстрые вопросы', 'Открываем банк вопросов…'); await showQuick(context); }
+    if (page === 'groups' || page === 'accounts') {
+      const data = await send('/api/' + page);
+      if (navigation === context) (page === 'groups' ? showGroups : showAccounts)(data);
+    }
+    await updateNotices();
+  } catch (error) { notice(error.message, true); }
+}
+
+$('loginForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  try {
+    const session = await send('/api/login', 'POST', Object.fromEntries(new FormData(form)));
+    token = session.token;
+    form.reset();
+    $('loginStatus').textContent = '';
+    setUser(session.user);
+  } catch (error) { $('loginStatus').textContent = error instanceof TypeError ? 'Не удалось связаться с сервером. Проверь подключение.' : error.message; }
+  finally { submit.disabled = !configured; }
+};
+
+$('changeForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const { password, confirmation } = Object.fromEntries(new FormData(form));
+  try {
+    if (password !== confirmation) throw new Error('Пароли различаются.');
+    setUser(await send('/api/password', 'POST', { password }));
+    form.reset();
+  } catch (error) { $('changeStatus').textContent = error.message; }
+};
+
+$('logout').onclick = async () => {
+  try {
+    if (editor) await editor.leave();
+    await send('/api/logout', 'POST');
+    ++navigation;
+    token = '';
+    notices = [];
+    editor = window.agroEditor = window.agroQuick = null;
+    $('main').replaceChildren();
+    setUser(null);
+  } catch (error) { notice(error.message, true); }
+};
+
+$('nav').onclick = event => { if (event.target.closest('button')) void go(event.target.closest('button').dataset.tab); };
+$('secretDialog').addEventListener('close', () => { $('oneTimePassword').textContent = ''; });
+window.addEventListener('beforeunload', event => { if (editor?.changed()) { event.preventDefault(); event.returnValue = ''; } });
+setInterval(() => void updateNotices().catch(() => {}), 25000);
+if (!configured) {
+  $('loginStatus').textContent = 'Сервер аккаунтов и снимков ещё не подключён.';
+  $('loginForm').querySelector('button').disabled = true;
+}

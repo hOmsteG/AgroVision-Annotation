@@ -1,0 +1,1555 @@
+"use strict";
+
+const SCHEMA = "agrovision-field-annotations-v1";
+const PREDICTION_WORKFLOW = "model_draft";
+const LEGACY_SIZE = [300, 300];
+const frameSize = item => item?.width && item?.height ? [item.width, item.height] : LEGACY_SIZE;
+const LABELS = {
+  field: ["Поле", "#f3d39a"], uncertain: ["Неясно", "#efb58a"],
+  uncultivated_field: ["Необрабатываемое поле", "#e2b9e7"], cloud: ["Облако", "#eef2fa"],
+  cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], water: ["Вода", "#92c9f6"],
+  road: ["Дорога", "#c9b7ed"], buildings: ["Застройка", "#edaeae"],
+};
+const REVIEW_COLOR = "#ff8b7f";
+const SELECTION_COLOR = "#c0d7ff";
+const LINE_SCALE = 0.8;
+const UNDO_LIMIT = 40;
+const ROAD_VERTEX_LIMIT = 96;
+const geometry = typeof document === "undefined" ? require("./geometry.js") : annotationGeometry;
+const masksVisibility = label => label === "cloud" || label === "cloud_shadow";
+const isMarkerLabel = label => label === "road" || label === "water";
+const validPoint = (point, size) => Array.isArray(point) && point.length === 2 &&
+  point.every((value, axis) => Number.isFinite(value) && value >= 0 && value <= size[axis]);
+
+function validPolygon(points, size = LEGACY_SIZE) {
+  if (!Array.isArray(points) || points.length < 3 || points.length > 3000) return false;
+  if (!points.every(point => validPoint(point, size))) return false;
+  if (new Set(points.map(p => p.join(","))).size !== points.length) return false;
+  function orientation(a, b, c) {
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  }
+  function onSegment(a, b, p) {
+    return p.every((v, i) => v >= Math.min(a[i], b[i]) && v <= Math.max(a[i], b[i]));
+  }
+  function intersects(a, b, c, d) {
+    const values = [orientation(a, b, c), orientation(a, b, d), orientation(c, d, a), orientation(c, d, b)];
+    if (values[0] * values[1] < 0 && values[2] * values[3] < 0) return true;
+    return (values[0] === 0 && onSegment(a, b, c)) || (values[1] === 0 && onSegment(a, b, d)) ||
+           (values[2] === 0 && onSegment(c, d, a)) || (values[3] === 0 && onSegment(c, d, b));
+  }
+  let twiceArea = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    twiceArea += a[0] * b[1] - b[0] * a[1];
+    for (let j = i + 2; j < points.length; j++) {
+      if (i === 0 && j === points.length - 1) continue;
+      if (intersects(a, b, points[j], points[(j + 1) % points.length])) return false;
+    }
+  }
+  return Math.abs(twiceArea) >= 0.1;
+}
+
+const isField = item => item.label === "field" || item.label === "uncultivated_field";
+const qualifies = entry => entry.no_visible_fields ||
+  entry.polygons.some(item => isField(item) || item.label === "uncertain" || masksVisibility(item.label));
+
+function validContour(item, size = LEGACY_SIZE) {
+  if (!item || !Object.hasOwn(LABELS, item.label) || typeof item.clipped !== "boolean") return false;
+  if (Object.hasOwn(item, "holes")) {
+    if (Object.hasOwn(item, "stroke_width") || !Array.isArray(item.holes) ||
+        item.holes.length < 1 || item.holes.length > 50 || !validPolygon(item.points, size) ||
+        !item.holes.every(ring => validPolygon(ring, size)) ||
+        item.holes.reduce((total, ring) => total + ring.length, item.points.length) > 3000) return false;
+    return geometry.validHoles(item.points, item.holes);
+  }
+  if (!Object.hasOwn(item, "stroke_width")) return validPolygon(item.points, size);
+  const { points, stroke_width: width } = item;
+  return isMarkerLabel(item.label) && Number.isFinite(width) && width >= 1 && width <= 30 &&
+    Array.isArray(points) && points.length >= 2 && points.length <= 3000 &&
+    points.every((point, index) => validPoint(point, size) &&
+      (index === 0 || point.some((value, axis) => value !== points[index - 1][axis])));
+}
+
+function validReview(review, ready) {
+  return review && ["accepted", "changes_requested"].includes(review.status) &&
+    typeof review.note === "string" && review.note.length <= 1000 &&
+    (review.status === "accepted" ? ready : Boolean(review.note.trim()));
+}
+
+function readAnnotations(data, pack, validIds) {
+  if (!data || data.schema !== SCHEMA || data.package_id !== pack || !Array.isArray(data.images) ||
+      data.images.length < 1 || data.images.length > validIds.size) {
+    throw new Error("Этот JSON относится к другому набору снимков или повреждён.");
+  }
+  const result = new Map();
+  for (const image of data.images) {
+    if (!image || !validIds.has(image.id) || result.has(image.id) || typeof image.reviewed !== "boolean" ||
+        typeof image.no_visible_fields !== "boolean" || !Array.isArray(image.polygons) || image.polygons.length > 1500) {
+      throw new Error("Проверьте список снимков и статусы в JSON.");
+    }
+    const size = frameSize(validIds.get?.(image.id));
+    if (!image.polygons.every(contour => validContour(contour, size))) throw new Error("В JSON есть контур с неверными координатами.");
+    if (image.no_visible_fields && image.polygons.some(isField)) {
+      throw new Error("На снимке уже есть поля. Уберите отметку «Нет видимых полей».");
+    }
+    if (image.reviewed && !qualifies(image)) throw new Error("В готовой разметке отсутствуют поля и отметки.");
+    if ((Object.hasOwn(image, "model_draft") && typeof image.model_draft !== "boolean") ||
+        (image.model_draft && image.reviewed)) throw new Error("В JSON неверно указан статус черновика модели.");
+    if (image.qa_review !== undefined && !validReview(image.qa_review, image.reviewed)) {
+      throw new Error("В JSON есть неверная отметка проверки.");
+    }
+    if (image.feedback_note !== undefined && (typeof image.feedback_note !== "string" || image.feedback_note.length > 1000)) {
+      throw new Error("В JSON есть неверное замечание к разметке.");
+    }
+    if (image.review_marks !== undefined && (!Array.isArray(image.review_marks) || image.review_marks.length > 200 ||
+        !image.review_marks.every(mark => Array.isArray(mark) && mark.length >= 1 && mark.length <= 3000 &&
+          mark.every(point => validPoint(point, size))))) {
+      throw new Error("В JSON есть повреждённая пометка проверяющего.");
+    }
+    result.set(image.id, image);
+  }
+  return result;
+}
+
+function mergeModelDraft(data, pack, validIds, state) {
+  if (data?.workflow !== PREDICTION_WORKFLOW || data.review_scope !== "full_image") {
+    throw new Error("Выбери JSON с черновыми контурами модели.");
+  }
+  const imported = readAnnotations(data, pack, validIds);
+  const added = new Map();
+  let protectedCount = 0;
+  for (const [id, entry] of imported) {
+    if (entry.reviewed || entry.no_visible_fields || entry.qa_review ||
+        (!entry.polygons.length && entry.model_draft !== true) ||
+        entry.polygons.some(item => item.label !== "field" || item.stroke_width)) {
+      throw new Error("Черновик модели должен содержать только предполагаемые контуры полей.");
+    }
+    if (state.has(id)) { protectedCount++; continue; }
+    added.set(id, { id, polygons: entry.polygons, reviewed: false, no_visible_fields: false, model_draft: true });
+  }
+  return { added, protectedCount };
+}
+
+function projectToSegment(point, first, last) {
+  const dx = last[0] - first[0], dy = last[1] - first[1];
+  const length = dx * dx + dy * dy;
+  if (!length) return first;
+  const share = Math.max(0, Math.min(1, ((point[0] - first[0]) * dx + (point[1] - first[1]) * dy) / length));
+  return [first[0] + share * dx, first[1] + share * dy];
+}
+
+const distance = (first, last) => Math.hypot(first[0] - last[0], first[1] - last[1]);
+
+function simplify(points, tolerance = 0.5, canSkip = () => true) {
+  if (points.length < 3) return points.slice();
+  const keep = new Set([0, points.length - 1]);
+  const ranges = [[0, points.length - 1]];
+  while (ranges.length) {
+    const [first, last] = ranges.pop();
+    if (last - first < 2) continue;
+    let furthest = first + 1, largest = -1;
+    for (let i = first + 1; i < last; i++) {
+      const offset = distance(points[i], projectToSegment(points[i], points[first], points[last]));
+      if (offset > largest) { furthest = i; largest = offset; }
+    }
+    if (largest > tolerance || !canSkip(points[first], points[last])) {
+      keep.add(furthest);
+      ranges.push([first, furthest], [furthest, last]);
+    }
+  }
+  return points.filter((_, index) => keep.has(index));
+}
+
+function simplifyContour(contour, size, neighbors, tolerance) {
+  const amount = item => geometry.ringArea(item.points)
+    - (item.holes || []).reduce((sum, ring) => sum + geometry.ringArea(ring), 0);
+  const originalArea = amount(contour);
+  const clear = (a, b) => geometry.clearSegment(a, b, neighbors);
+  for (const scale of [1, 0.5]) {
+    const reduce = ring => simplify([...ring, ring[0]], tolerance * scale, clear).slice(0, -1);
+    const candidate = { ...contour, points: reduce(contour.points) };
+    if (contour.holes) candidate.holes = contour.holes.map(reduce);
+    if (Math.abs(amount(candidate) - originalArea) <= Math.max(1, originalArea * 0.03)
+        && validContour(candidate, size)
+        && !neighbors.some(other => geometry.interiorsOverlap(candidate, other))) return candidate;
+  }
+  return contour;
+}
+
+function finishPencilStroke(points, radius, size = LEGACY_SIZE, allowed = () => true) {
+  const closes = points.length >= 4 && distance(points[0], points.at(-1)) <= radius;
+  const clean = closes ? points.slice(0, -1) : points;
+  const candidates = [clean];
+  if (closes) {
+    // If the Pencil went past the starting point, try discarding that tail.
+    let end = clean.length;
+    while (end > 3 && distance(points[0], clean[end - 1]) <= radius) end--;
+    if (end < clean.length) candidates.push(clean.slice(0, end));
+  }
+  for (const original of candidates) {
+    const reduced = simplify(original, Math.max(0.5, size[0] / 600), allowed);
+    if (validPolygon(reduced, size)) return { points: reduced, closes };
+    if (validPolygon(original, size)) return { points: original, closes };
+  }
+  return { points: clean, closes: false };
+}
+
+function start(catalog, role, training = null, web = null) {
+  const $ = id => document.getElementById(id);
+  const canvas = $("map"), context = canvas.getContext("2d");
+  const viewport = canvas.parentElement, zoom = $("zoom");
+  const byId = new Map(catalog.images.map(item => [item.id, item]));
+  const names = { RU: "Россия", KZ: "Казахстан", BY: "Беларусь", DE: "Германия", NL: "Нидерланды", US: "США" };
+  const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;
+  const reviewing = role === "review";
+  const canReview = reviewing || Boolean(web?.review);
+  const modelDrafts = !reviewing && catalog.modelDraft
+    ? mergeModelDraft(catalog.modelDraft, catalog.id, byId, new Map()).added : new Map();
+  let state = new Map();
+  const history = new Map();
+  let group = 0, index = 0, drawing = [], currentImage = null, imageLoaded = false;
+  let edit = null, drag = null, localSaveFailed = false;
+  let marking = false, mode = "select", selected = -1, holeFor = -1;
+  let original = false, copyingHole = false, editingDraft = false, draftVertex = null;
+  let sceneCoverage = null, coverageSource = null, activeCategory = null, showUnmarked = false;
+  let suggestion = null, regionRequest = null, imagePixels = null;
+  const draftHistory = [];
+  let noteDrafts = new Map();
+  let size = LEGACY_SIZE;
+  const displayUnit = () => size[0] / LEGACY_SIZE[0];
+  const markerTool = () => holeFor < 0 && ($("kind").value === "road" ||
+    ($("kind").value === "water" && $("tool").value === "marker"));
+  const fillTool = () => holeFor < 0 && !markerTool() && $("tool").value === "fill";
+  const contourTool = () => holeFor < 0 && !markerTool() && $("tool").value === "contour";
+  const formatPercent = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
+
+  const groups = () => [...Array(Math.ceil(catalog.images.length / 10)).keys()].filter(slot => groupImages(slot).length);
+  function groupImages(slot = group) {
+    const images = catalog.images.slice(slot * 10, slot * 10 + 10);
+    return reviewing ? images.filter(item => state.has(item.id)) : images;
+  }
+  const activeId = () => groupImages()[index]?.id;
+  const record = id => state.get(id) || modelDrafts.get(id) || training?.initial(id) || {
+    id, reviewed: false, no_visible_fields: false, polygons: [],
+  };
+  const active = () => record(activeId());
+
+  function message(text, error = false) {
+    $("status").textContent = text;
+    $("status").className = error ? "error" : "";
+  }
+
+  function bundle(images, forReview = false) {
+    const result = { schema: SCHEMA, package_id: catalog.id, review_scope: "full_image",
+      coordinate_system: "image pixels, top-left origin", images };
+    if (forReview) result.workflow = "independent_review";
+    return result;
+  }
+
+  function persist() {
+    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }
+    try {
+      const key = reviewing ? storageKey + "-qa" : storageKey;
+      localStorage.setItem(key, JSON.stringify(bundle([...state.values()], reviewing)));
+      localSaveFailed = false;
+    } catch (_) {
+      localSaveFailed = true;
+      message("Автосохранение недоступно. Скачайте JSON перед закрытием.", true);
+    }
+  }
+
+  function restore(key) {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved ? readAnnotations(JSON.parse(saved), catalog.id, byId) : new Map();
+    } catch (_) {
+      return new Map();
+    }
+  }
+
+  function save(entry) {
+    const previous = history.get(entry.id) || [];
+    remember(previous, state.get(entry.id));
+    history.set(entry.id, previous);
+    state.set(entry.id, entry);
+    persist();
+  }
+
+  function remember(stack, previous) {
+    stack.push(previous);
+    if (stack.length > UNDO_LIMIT) stack.shift();
+  }
+
+  function changed(entry) {
+    entry.reviewed = false;
+    if (!reviewing && entry.qa_review?.status === "changes_requested") entry.feedback_note = entry.qa_review.note;
+    delete entry.qa_review;
+    if (entry.polygons.some(isField)) entry.no_visible_fields = false;
+    save(entry);
+  }
+
+  function option(select, value, title) {
+    const element = document.createElement("option");
+    element.value = value;
+    element.textContent = title;
+    select.append(element);
+  }
+
+  function refreshGroups() {
+    $("group").replaceChildren();
+    for (const slot of groups()) {
+      const images = groupImages(slot);
+      const range = images[0].id + "–" + images.at(-1).id;
+      option($("group"), slot, images[0].series ? images[0].series + " · " + range : String(slot + 1) + " · " + range);
+    }
+    $("group").value = String(group);
+    $("export").textContent = canReview ? "Сохранить проверку" : "Сохранить JSON";
+    $("group").disabled = !groups().length;
+  }
+
+  function refreshList() {
+    const entry = active();
+    training?.sceneChanged(entry);
+    $("draftNotice").hidden = !entry.model_draft && (reviewing || !entry.id || entry.polygons.length > 0);
+    $("draftNotice").textContent = !entry.model_draft ? "На снимке сейчас нет контуров."
+      : entry.polygons.length
+      ? "Черновик модели. Проверь границы, удали лишнее и добавь пропущенное."
+      : "Черновик модели без контуров. Проверь снимок и добавь видимые объекты.";
+    refreshCoverage(entry);
+    $("image").replaceChildren();
+    groupImages().forEach((item, slot) => {
+      const value = state.get(item.id);
+      const status = value?.qa_review?.status;
+      const mark = reviewing ? (status === "accepted" ? " ✓" : status === "changes_requested" ? " ↺" : " ○")
+        : value?.reviewed ? " ✓" : "";
+      option($("image"), slot, item.id + mark);
+    });
+    $("image").value = String(index);
+    $("prev").disabled = index === 0;
+    $("next").disabled = index >= groupImages().length - 1;
+    $("image").disabled = !activeId();
+    $("export").disabled = !activeId();
+    $("empty").checked = entry.no_visible_fields;
+    $("empty").disabled = entry.polygons.some(isField);
+    $("reviewed").hidden = canReview;
+    $("reviewed").textContent = entry.reviewed ? "Разметка готова ✓" : "Разметка готова";
+    $("reviewed").disabled = entry.reviewed;
+    $("reviewPanel").hidden = !canReview || !activeId();
+    const verdict = entry.qa_review?.status;
+    $("reviewState").textContent = verdict === "accepted" ? "Принято" :
+      verdict === "changes_requested" ? "На доработку" :
+      (entry.reviewed ? "Разметка готова, ждёт проверки" : "Разметчик не завершил снимок");
+    $("reviewState").className = verdict === "changes_requested" ? "hint review-returned" : "hint";
+    const feedback = entry.qa_review ? entry.qa_review.note : entry.feedback_note || web?.feedback?.get(entry.id)?.feedback_note;
+    $("feedback").hidden = reviewing || !(verdict || feedback);
+    const needsWork = verdict === "changes_requested" || (!verdict && entry.feedback_note);
+    $("feedback").className = needsWork ? "hint review-returned" : "hint";
+    const feedbackTitle = verdict === "accepted" ? "Принято" : verdict === "changes_requested" ? "На доработку" : "Замечание проверки";
+    $("feedback").textContent = feedback ? feedbackTitle + " · " + feedback : feedbackTitle;
+    if (reviewing) {
+      const accepted = [...state.values()].filter(item => item.qa_review?.status === "accepted").length;
+      $("progress").textContent = state.size ? "Принято " + accepted + " из " + state.size + "." : "";
+    } else {
+      const ready = groupImages().filter(item => state.get(item.id)?.reviewed).length;
+      $("progress").textContent = "В группе готово " + ready + " из " + groupImages().length + ".";
+    }
+    $("objects").replaceChildren();
+    entry.polygons.forEach((item, at) => {
+      const row = document.createElement("li"), name = document.createElement("button");
+      name.type = "button";
+      name.className = "pick";
+      name.textContent = String(at + 1) + ". " + LABELS[item.label][0];
+      name.style.color = LABELS[item.label][1];
+      name.onclick = () => pick(at, mode === "edit" && !reviewing);
+      row.append(name);
+      if (!reviewing) {
+        const remove = document.createElement("button");
+        remove.textContent = "Удалить";
+        remove.setAttribute("aria-label", "Удалить контур " + (at + 1));
+        remove.onclick = () => {
+          if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+          const entry = active();
+          const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
+          if (selected === at) selected = -1;
+          else if (selected > at) selected--;
+          message("Контур удалён.");
+          changed(updated);
+          refreshList(); draw();
+        };
+        row.append(remove);
+      }
+      $("objects").append(row);
+    });
+    highlightList();
+  }
+
+  function refreshCoverage(entry) {
+    if (coverageSource === entry.polygons) return;
+    coverageSource = entry.polygons;
+    const rows = $("classAreas");
+    rows.replaceChildren();
+    try {
+      sceneCoverage = geometry.coverage(entry.polygons, size);
+    } catch (_) {
+      sceneCoverage = null;
+    }
+    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(sceneCoverage.percent) + "%" : "—";
+    $("coverageBar").value = sceneCoverage?.percent || 0;
+    $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
+      : sceneCoverage?.percent >= 95 ? "Цель 95% достигнута" : "Цель разметки — 95%";
+    $("showUnmarked").disabled = !entry.id || !sceneCoverage;
+    if (!sceneCoverage) return;
+    for (const [label, [name, color]] of Object.entries(LABELS)) {
+      if (!Object.hasOwn(sceneCoverage.shares, label)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.label = label;
+      button.setAttribute("aria-pressed", String(label === activeCategory));
+      const title = document.createElement("span"), share = document.createElement("span");
+      title.textContent = name;
+      title.style.color = color;
+      share.textContent = formatPercent.format(sceneCoverage.shares[label]) + "%";
+      button.append(title, share);
+      button.onclick = () => {
+        activeCategory = activeCategory === label ? null : label;
+        original = false;
+        for (const row of rows.querySelectorAll("button")) {
+          row.setAttribute("aria-pressed", String(row.dataset.label === activeCategory));
+        }
+        draw();
+      };
+      rows.append(button);
+    }
+    if (sceneCoverage.overlap > 0.005) {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "Перекрытие классов " + formatPercent.format(sceneCoverage.overlap) + "%";
+      rows.append(note);
+    }
+  }
+
+  function pathLine(target, points) {
+    target.moveTo(...points[0]);
+    for (const point of points.slice(1)) target.lineTo(...point);
+  }
+
+  function paintAreas(target, polygons, shade) {
+    target.beginPath();
+    for (const polygon of polygons) for (const ring of polygon) {
+      pathLine(target, ring);
+      target.closePath();
+    }
+    target.fillStyle = shade;
+    target.fill("evenodd");
+  }
+
+  function highlightList(scroll = false) {
+    const list = $("objects");
+    [...list.children].forEach((row, at) => {
+      row.classList.toggle("selected", at === selected);
+      row.firstElementChild.setAttribute("aria-pressed", String(at === selected));
+    });
+    if (!scroll || selected < 0 || !list.children[selected]) return;
+    const item = list.children[selected];
+    const row = item.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+    if (row.top < viewport.top) list.scrollTop -= viewport.top - row.top;
+    if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
+  }
+
+  function trace(points, shade, closed, width, handles = false, holes = [], emphasized = false) {
+    if (!points.length) return;
+    context.beginPath();
+    points.forEach(([x, y], at) => at ? context.lineTo(x, y) : context.moveTo(x, y));
+    if (closed) {
+      context.closePath();
+      for (const hole of holes) {
+        hole.forEach(([x, y], at) => at ? context.lineTo(x, y) : context.moveTo(x, y));
+        context.closePath();
+      }
+      context.fillStyle = shade + (emphasized ? "39" : "1C");
+      context.fill("evenodd");
+    }
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    const unit = displayUnit();
+    const lineWidth = width || (emphasized ? 1.55 : 1.05) * unit;
+    context.strokeStyle = "#171a29";
+    context.lineWidth = LINE_SCALE * (lineWidth + 0.9 * unit);
+    context.stroke();
+    context.strokeStyle = width && !emphasized ? shade + "C9" : shade;
+    context.lineWidth = LINE_SCALE * lineWidth;
+    context.stroke();
+    const handleScale = size[0] / canvas.getBoundingClientRect().width;
+    if (handles) [points, ...holes].forEach((ring, ringIndex) => {
+      let previous = null;
+      ring.forEach(([x, y], at) => {
+      const vertex = edit?.vertex || draftVertex;
+      const selectedHandle = vertex?.ring === ringIndex && vertex.index === at;
+      if (edit && !selectedHandle && previous && distance(previous, [x, y]) < 8 * handleScale) return;
+      previous = [x, y];
+      context.fillStyle = selectedHandle ? "#ffffff" : shade;
+      context.beginPath();
+      context.arc(x, y, edit ? 3.4 * handleScale : 1.25 * unit, 0, 2 * Math.PI);
+      context.fill();
+      context.strokeStyle = "#171a29";
+      context.lineWidth = LINE_SCALE * 0.55 * unit;
+      context.stroke();
+      });
+    });
+  }
+
+  const snapRadius = () => Math.max(2, 11 * size[0] / canvas.getBoundingClientRect().width);
+
+  function drawPencilGuide(shade) {
+    if (!drawing.length) return;
+    if (drawing.length >= 3 && !drag &&
+        geometry.clearSegment(drawing.at(-1), drawing[0], neighboringContours(holeFor))) {
+      context.setLineDash([2 * displayUnit(), 2 * displayUnit()]);
+      trace([drawing.at(-1), drawing[0]], shade, false);
+      context.setLineDash([]);
+    }
+    context.beginPath();
+    context.arc(...drawing[0], snapRadius(), 0, 2 * Math.PI);
+    context.lineWidth = LINE_SCALE * 0.8 * displayUnit();
+    context.strokeStyle = "#ffffff";
+    context.stroke();
+    if (!drag && drawing.length > 1 && distance(drawing[0], drawing.at(-1)) > snapRadius()) {
+      context.beginPath();
+      context.arc(...drawing.at(-1), snapRadius() / 2, 0, 2 * Math.PI);
+      context.stroke();
+    }
+  }
+
+  function drawReviewMark(points) {
+    if (points.length > 1) trace(points, REVIEW_COLOR, false, 4 * displayUnit());
+    if (points.length === 1) {
+      context.beginPath();
+      context.arc(...points[0], 3.1 * displayUnit(), 0, 2 * Math.PI);
+      context.strokeStyle = REVIEW_COLOR;
+      context.lineWidth = LINE_SCALE * 1.1 * displayUnit();
+      context.stroke();
+    }
+  }
+
+  function draw() {
+    context.setTransform(canvas.width / size[0], 0, 0, canvas.height / size[1], 0, 0);
+    context.clearRect(0, 0, ...size);
+    const marks = active().review_marks || web?.feedback?.get(activeId())?.review_marks || [];
+    const drawingMode = mode === "draw" || holeFor >= 0;
+    const road = holeFor < 0 && $("kind").value === "road";
+    const markerAvailable = holeFor < 0 && (road || $("kind").value === "water");
+    if (drawingMode && road) $("tool").value = "marker";
+    if (drawingMode && !markerAvailable && $("tool").value === "marker") $("tool").value = "points";
+    const marker = edit ? Boolean(edit.contour.stroke_width) : markerTool();
+    const pencil = drawingMode && !marker && !edit && $("tool").value === "pencil";
+    const fill = drawingMode && !edit && fillTool();
+    const contour = drawingMode && !edit && contourTool();
+    $("markerOption").hidden = !markerAvailable;
+    $("drawingTool").hidden = !drawingMode || Boolean(edit) || editingDraft;
+    $("pencilTool").hidden = !pencil || editingDraft;
+    $("colorTool").hidden = !fill;
+    $("colorToleranceValue").textContent = $("colorTolerance").value;
+    $("roadTool").hidden = !(drawingMode || edit) || !marker;
+    $("reviewMarksLayer").hidden = !marks.length;
+    $("markReview").setAttribute("aria-pressed", String(marking));
+    $("markReview").textContent = marking ? "Закончить пометки" : "Пометить на снимке";
+    $("undoReviewMark").disabled = !marks.length || Boolean(drag);
+    $("widthValue").textContent = $("width").value + " пикс.";
+    $("pencilWidthValue").textContent = $("pencilWidth").value + " пикс.";
+    $("kindLabel").hidden = $("kind").hidden = !(drawingMode || edit || copyingHole);
+    $("kind").disabled = drawing.length > 0 || Boolean(suggestion) || holeFor >= 0 || Boolean(edit?.contour.stroke_width);
+    $("tool").disabled = $("drawingTool").hidden || Boolean(drag) || road || drawing.length > 0;
+    $("clippedLabel").hidden = holeFor >= 0 || !(drawingMode || edit);
+    $("drawingActions").hidden = !drawingMode || marker || Boolean(edit);
+    $("editActions").hidden = !edit;
+    $("closePolygon").disabled = drawing.length < 3 || Boolean(drag);
+    $("closePolygon").hidden = $("undoPoint").hidden = fill || contour;
+    $("acceptSuggestion").hidden = !suggestion;
+    $("undoPoint").disabled = !drawing.length || Boolean(drag);
+    $("undoPoint").textContent = editingDraft && draftVertex ? "Убрать вершину" : "Убрать точку";
+    $("cancelPolygon").disabled = !suggestion && !drawing.length && holeFor < 0;
+    $("editDraft").hidden = !pencil || !drawing.length;
+    $("editDraft").disabled = Boolean(drag);
+    $("editDraft").textContent = editingDraft ? "Продолжить карандашом" : "Править линию";
+    $("removeVertex").disabled = !edit?.vertex || editRing(edit.vertex.ring).length <= (edit.contour.stroke_width ? 2 : 3);
+    $("removeHole").hidden = !edit?.vertex?.ring;
+    $("simplifyEdit").hidden = !edit || edit.contour.points.length < 24;
+    $("modeSelect").setAttribute("aria-pressed", String(mode === "select"));
+    $("modeDraw").setAttribute("aria-pressed", String(mode === "draw"));
+    $("modeEdit").setAttribute("aria-pressed", String(mode === "edit"));
+    $("addHole").disabled = Boolean(drag) || holeFor >= 0;
+    $("copyHole").disabled = Boolean(drag) || holeFor >= 0 || drawing.length > 0;
+    $("copyHole").setAttribute("aria-pressed", String(copyingHole));
+    $("showOriginal").setAttribute("aria-pressed", String(original));
+    $("showOriginal").textContent = original ? "Показать разметку" : "Показать оригинал";
+    $("showUnmarked").setAttribute("aria-pressed", String(showUnmarked && !original));
+    canvas.style.cursor = original ? "default" : marking || drawingMode || copyingHole ? "crosshair" : "pointer";
+    $("drawingHint").textContent = marking ? "Нажми или проведи красным по месту, которое нужно проверить."
+      : reviewing ? "Нажми на контур, чтобы найти его в списке."
+      : copyingHole ? "Выбери метку справа и щёлкни внутри просвета."
+      : editingDraft ? "Перетащи вершину линии или щёлкни по отрезку, чтобы добавить вершину."
+      : holeFor >= 0 ? "Обведи просвет внутри контура и замкни его."
+      : edit ? "Щёлкни ребро, чтобы добавить вершину. Перетащи её, выбери другой контур для сохранения или нажми Esc для отмены."
+      : mode === "edit" ? "Нажми на область или границу, чтобы начать правку."
+      : mode === "select" ? "Нажми на контур, чтобы найти его в списке."
+      : marker ? "Зажми и проведи по центру дороги или русла. Толщину можно изменить."
+      : contour ? "Щёлкни в свободной области между контурами. Проверь форму перед сохранением."
+      : fill ? "Щёлкни внутри объекта. Проверь предложенный контур перед сохранением."
+      : pencil ? "Обведи участок и отпусти у белого кружка. Открытую линию можно завершить кнопкой «Замкнуть контур»."
+      : "Нажимай на вершины по порядку, затем замкни контур.";
+    if (!imageLoaded) return;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(currentImage, 0, 0, ...size);
+    if (original) return;
+    if (showUnmarked && sceneCoverage) paintAreas(context, sceneCoverage.unmarked, "#ff39b587");
+    active().polygons.forEach((item, at) => {
+      if (at === selected) return;
+      const highlighted = activeCategory === item.label;
+      trace(item.points, highlighted ? "#ffdb70" : LABELS[item.label][1], !item.stroke_width,
+        item.stroke_width, false, item.holes, highlighted);
+    });
+    const focus = edit?.contour || active().polygons[selected];
+    if (focus) trace(focus.points, activeCategory === focus.label ? "#ffdb70" : SELECTION_COLOR,
+      !focus.stroke_width, focus.stroke_width, Boolean(edit), focus.holes, true);
+    if ($("showReviewMarks").checked) marks.forEach(drawReviewMark);
+    if (marking) { drawReviewMark(drawing); return; }
+    const shade = holeFor >= 0 ? SELECTION_COLOR : LABELS[$("kind").value][1];
+    const width = marker ? Number($("width").value) : pencil ? Number($("pencilWidth").value) * displayUnit() : 0;
+    trace(drawing, shade, false, editingDraft ? 0 : width, editingDraft || (!marker && !pencil && !fill));
+    if (suggestion) trace(suggestion.points, "#91f1be", true, 0, false, suggestion.holes, true);
+    if (pencil) drawPencilGuide(shade);
+  }
+
+  function openImage() {
+    imageLoaded = false;
+    currentImage = null;
+    imagePixels = suggestion = regionRequest = coverageSource = activeCategory = null;
+    drawing = [];
+    editingDraft = copyingHole = false;
+    draftVertex = null;
+    draftHistory.length = 0;
+    edit = drag = null;
+    marking = false;
+    selected = holeFor = -1;
+    $("clipped").checked = false;
+    const item = groupImages()[index];
+    size = frameSize(item);
+    const scale = Math.max(1, 900 / Math.max(...size));
+    canvas.width = Math.round(size[0] * scale);
+    canvas.height = Math.round(size[1] * scale);
+    $("imageTitle").textContent = item ? item.id + " · " + (names[item.country] || item.country) : "Открой JSON от разметчика";
+    $("imageDetails").textContent = item?.series ? size.join(" × ") + " пикс. · " + item.series : "";
+    $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? "";
+    refreshList(); draw();
+    if (!item) return;
+    const picture = new Image();
+    currentImage = picture;
+    picture.onload = () => {
+      if (currentImage !== picture) return;
+      if (picture.naturalWidth !== size[0] || picture.naturalHeight !== size[1]) {
+        message("Размер файла отличается от данных набора. Распакуйте исходный ZIP.", true);
+        return;
+      }
+      imageLoaded = true;
+      draw();
+    };
+    picture.onerror = () => { if (currentImage === picture) message("Снимок не открылся. Полностью распакуйте ZIP.", true); };
+    if (web?.image) {
+      const release = handler => event => { URL.revokeObjectURL(picture.src); handler(event); };
+      picture.onload = release(picture.onload);
+      picture.onerror = release(picture.onerror);
+      web.image(item.image).then(url => {
+        if (currentImage === picture) picture.src = url;
+        else URL.revokeObjectURL(url);
+      }).catch(() => { if (currentImage === picture) message("Снимок недоступен. Обнови группу.", true); });
+    } else picture.src = item.image || "images/" + item.id + ".png";
+  }
+
+  function canNavigate() {
+    if (!suggestion && !drawing.length && !edit && !drag && holeFor < 0) return true;
+    message("Сохрани или отмени текущий контур.", true);
+    return false;
+  }
+
+  function locateImage(firstId = null) {
+    group = firstId ? Math.floor(catalog.images.findIndex(item => item.id === firstId) / 10) : (groups()[0] ?? 0);
+    index = firstId ? groupImages().findIndex(item => item.id === firstId) : 0;
+    refreshGroups(); openImage();
+  }
+
+  function firstConflict(item, polygons, ignored = -1) {
+    return polygons.findIndex((other, at) => at !== ignored && geometry.interiorsOverlap(item, other));
+  }
+
+  function neighboringContours(ignored = -1) {
+    const contours = active().polygons;
+    return ignored < 0 ? contours : contours.filter((_, index) => index !== ignored);
+  }
+
+  function checkScene(entry) {
+    for (let at = 1; at < entry.polygons.length; at++) {
+      const collision = firstConflict(entry.polygons[at], entry.polygons.slice(0, at));
+      if (collision < 0) continue;
+      selected = at;
+      highlightList(true); draw();
+      message("Контуры " + (collision + 1) + " и " + (at + 1) + " перекрывают друг друга. " +
+        (reviewing ? "Отправь снимок на доработку." : "Поправь контуры. Для участка внутри контура вырежи просвет."), true);
+      return false;
+    }
+    return true;
+  }
+
+  function canSaveContour(item, entry, ignored = -1) {
+    if (!validContour(item, size)) {
+      message(holeFor >= 0 ? "Просвет должен лежать внутри выбранного контура и не касаться краёв или других просветов."
+        : "Контур не сохранился. Проверь вершины и пересечения.", true);
+      return false;
+    }
+    const collision = firstConflict(item, entry.polygons, ignored);
+    if (collision === -1) return true;
+    message("Контур перекрывает участок № " + (collision + 1) + ". Общий край разрешён.", true);
+    return false;
+  }
+
+  function addContour(item, trim = false) {
+    const entry = active();
+    let parts = [item];
+    if (trim && validContour(item, size)) {
+      try {
+        parts = geometry.subtractOccupied(item, entry.polygons);
+      } catch (_) {
+        message("Автоматическая обрезка не получилась. Можно поправить линию и попробовать снова.", true);
+        return false;
+      }
+      if (!parts.length) { message("Внутри нового контура уже всё размечено."); return false; }
+      for (const part of parts) {
+        if (part !== item && part.clipped) part.clipped = part.points.some(point =>
+          point.some((value, axis) => value <= 0.25 || value >= size[axis] - 0.25));
+      }
+    }
+    if (!parts.every(part => canSaveContour(part, entry))) return false;
+    if (entry.polygons.length + parts.length > 1500) { message("Слишком много контуров на одном снимке.", true); return false; }
+    selected = entry.polygons.length;
+    drawing = [];
+    suggestion = regionRequest = null;
+    editingDraft = copyingHole = false;
+    draftVertex = null;
+    draftHistory.length = 0;
+    $("clipped").checked = false;
+    message(parts.length > 1 ? "После обрезки сохранено частей: " + parts.length + "."
+      : parts[0] === item ? "Контур сохранён." : "Контур сохранён с обрезкой по существующей разметке.");
+    changed({ ...entry, polygons: [...entry.polygons, ...parts] });
+    refreshList(); highlightList(true); draw();
+    return true;
+  }
+
+  function closePolygon() {
+    if (!imageLoaded || drag || marking || drawing.length < 3) return;
+    if (holeFor >= 0 && !geometry.clearSegment(drawing.at(-1), drawing[0], neighboringContours(holeFor))) {
+      message("Замыкающий отрезок пересекает соседний контур. Добавь точки вдоль его края.");
+      draw();
+      return;
+    }
+    if (holeFor < 0) {
+      if (!addContour({ label: $("kind").value, clipped: $("clipped").checked, points: drawing }, true)) draw();
+      return;
+    }
+    const entry = active();
+    const original = entry.polygons[holeFor];
+    const updated = { ...original, holes: [...(original.holes || []), drawing] };
+    if (!canSaveContour(updated, entry, holeFor)) { draw(); return; }
+    const polygons = entry.polygons.slice();
+    polygons[holeFor] = updated;
+    holeFor = -1;
+    drawing = [];
+    editingDraft = false;
+    draftVertex = null;
+    draftHistory.length = 0;
+    changed({ ...entry, polygons });
+    message("Просвет сохранён. Участок внутри можно разметить отдельно.");
+    refreshList(); draw();
+  }
+
+  function beginEdit(at) {
+    marking = false;
+    const entry = active();
+    let contour = structuredClone(entry.polygons[at]);
+    if (entry.model_draft && contour.label === "field" && contour.points.length >= 24) {
+      contour = simplifyContour(contour, size, neighboringContours(at), 0.9);
+    }
+    edit = { index: at, contour, vertex: null, history: [] };
+    $("kind").value = contour.label;
+    $("clipped").checked = contour.clipped;
+    if (contour.stroke_width) $("width").value = String(contour.stroke_width);
+  }
+
+  function pick(at, opening = false) {
+    if (!imageLoaded || drawing.length || drag || holeFor >= 0) return false;
+    if (edit && edit.index !== at && !saveEdit()) return false;
+    selected = at;
+    if (opening && at >= 0 && !edit) beginEdit(at);
+    highlightList(true);
+    message(at < 0 ? "" : "Выбран контур № " + (at + 1) + ".");
+    draw();
+    return true;
+  }
+
+  function saveEdit() {
+    if (!edit || drag) return false;
+    const entry = active();
+    const old = entry.polygons[edit.index];
+    if (JSON.stringify(old) !== JSON.stringify(edit.contour)) {
+      if (!canSaveContour(edit.contour, entry, edit.index)) return false;
+      const polygons = entry.polygons.slice();
+      polygons[edit.index] = edit.contour;
+      changed({ ...entry, polygons });
+    }
+    edit = null;
+    $("clipped").checked = false;
+    message("Правка сохранена.");
+    refreshList(); draw();
+    return true;
+  }
+
+  const editRing = index => index === 0 ? edit.contour.points : edit.contour.holes[index - 1];
+
+  function removeVertex() {
+    if (!edit?.vertex || drag) return;
+    const points = editRing(edit.vertex.ring);
+    if (points.length <= (edit.contour.stroke_width ? 2 : 3)) return;
+    const candidate = structuredClone(edit.contour);
+    const ring = edit.vertex.ring ? candidate.holes[edit.vertex.ring - 1] : candidate.points;
+    ring.splice(edit.vertex.index, 1);
+    if (!validContour(candidate, size) || firstConflict(candidate, active().polygons, edit.index) !== -1) {
+      message("Вершина оставлена: без неё контур пересекается или перекрывает соседний участок.", true);
+      return;
+    }
+    remember(edit.history, structuredClone(edit.contour));
+    edit.contour = candidate;
+    edit.vertex = null;
+    message("Вершина удалена.");
+    draw();
+  }
+
+  function cancel() {
+    const wasEditing = Boolean(edit);
+    const wasDrawing = drawing.length || suggestion || holeFor >= 0;
+    if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
+    drawing = [];
+    suggestion = regionRequest = null;
+    editingDraft = copyingHole = false;
+    draftVertex = null;
+    draftHistory.length = 0;
+    edit = drag = null;
+    holeFor = -1;
+    marking = false;
+    $("clipped").checked = false;
+    message(wasEditing ? "Правка отменена." : wasDrawing ? "Контур отменён." : "");
+    draw();
+  }
+
+  function undo() {
+    if (drag) return;
+    if (suggestion) { cancel(); return; }
+    if (drawing.length) {
+      if (draftHistory.length) drawing = draftHistory.pop();
+      else if ($("tool").value === "pencil") drawing = [];
+      else drawing.pop();
+      draftVertex = null;
+      if (!drawing.length) editingDraft = false;
+      message("Последнее действие отменено.");
+      draw();
+      return;
+    }
+    if (edit?.history.length) {
+      edit.contour = edit.history.pop();
+      edit.vertex = null;
+      $("kind").value = edit.contour.label;
+      $("clipped").checked = edit.contour.clipped;
+      if (edit.contour.stroke_width) $("width").value = String(edit.contour.stroke_width);
+      message("Последняя правка отменена.");
+      draw();
+      return;
+    }
+    const id = activeId(), previous = history.get(id);
+    if (!previous?.length) { message("На этом снимке пока нечего отменять."); return; }
+    const restored = previous.pop();
+    if (restored) state.set(id, restored);
+    else state.delete(id);
+    edit = null;
+    selected = holeFor = -1;
+    $("clipped").checked = false;
+    if (reviewing) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
+    message("Последнее действие отменено.");
+    persist();
+    refreshList(); draw();
+  }
+
+  function canvasPoint(event) {
+    const bounds = canvas.getBoundingClientRect();
+    const round = (coordinate, limit) => Math.round(Math.max(0, Math.min(limit, coordinate)) * 100) / 100;
+    return [round((event.clientX - bounds.left) * size[0] / bounds.width, size[0]),
+      round((event.clientY - bounds.top) * size[1] / bounds.height, size[1])];
+  }
+
+  function hitContour(point) {
+    const polygons = active().polygons;
+    let edge = -1, inside = -1;
+    let nearest = 6 * size[0] / canvas.getBoundingClientRect().width;
+    polygons.forEach((item, index) => {
+      if (geometry.contains(item, point)) inside = index;
+      for (const [a, b] of [item.points, ...(item.holes || [])].flatMap(ring => geometry.edges(ring, !item.stroke_width))) {
+        const offset = geometry.edgeDistance(point, a, b);
+        if (offset <= nearest) { edge = index; nearest = offset; }
+      }
+    });
+    return edge >= 0 ? edge : inside;
+  }
+
+  function selectVertex(point, insert, rings = [edit.contour.points, ...(edit.contour.holes || [])],
+      closed = !edit.contour.stroke_width) {
+    const tolerance = 9 * size[0] / canvas.getBoundingClientRect().width;
+    let vertex = null, nearest = tolerance;
+    rings.forEach((points, ring) => points.forEach((p, index) => {
+      const offset = distance(point, p);
+      if (offset <= nearest) { vertex = { ring, index }; nearest = offset; }
+    }));
+    if (vertex || !insert || rings.reduce((total, ring) => total + ring.length, 0) >= 3000) return vertex;
+    let snapped = null;
+    rings.forEach((points, ring) => geometry.edges(points, closed).forEach(([a, b], index) => {
+      const projected = projectToSegment(point, a, b);
+      const offset = distance(point, projected);
+      if (offset <= nearest) {
+        vertex = { ring, index: index + 1 };
+        nearest = offset;
+        snapped = projected;
+      }
+    }));
+    if (vertex) rings[vertex.ring].splice(vertex.index, 0, snapped);
+    return vertex;
+  }
+
+  function addPoint(point, minimum) {
+    if (drawing.length < 3000 && (!drawing.length || distance(drawing.at(-1), point) > minimum)) {
+      drawing.push(point);
+    }
+  }
+
+  function markerPadding() {
+    return markerTool() ? Number($("width").value) / 2 : 0;
+  }
+
+  function extendOutline(point, minimum = 0) {
+    const neighbors = neighboringContours(holeFor);
+    const padding = markerPadding();
+    if (!drawing.length && geometry.blockedAt(point, neighbors, padding)) {
+      message("Начни на свободном участке или у края соседнего контура.");
+      return;
+    }
+    const next = drawing.length ? geometry.limitSegment(drawing.at(-1), point, neighbors, padding) : point;
+    if (next !== point) message("Линия остановилась у соседнего контура. Продолжи вдоль его края.");
+    addPoint(next, next === point ? minimum : 0.01);
+  }
+
+  function selectionMask(target, polygons) {
+    const { width, height } = target.canvas;
+    target.clearRect(0, 0, ...size);
+    for (const polygon of polygons) {
+      if (!polygon.stroke_width) {
+        paintAreas(target, [[polygon.points, ...(polygon.holes || [])]], "#fff");
+        continue;
+      }
+      target.beginPath();
+      pathLine(target, polygon.points);
+      target.strokeStyle = "#fff";
+      target.lineWidth = polygon.stroke_width;
+      target.lineCap = target.lineJoin = "round";
+      target.stroke();
+    }
+    const alpha = target.getImageData(0, 0, width, height).data;
+    return Uint8Array.from({ length: width * height }, (_, index) => Number(alpha[index * 4 + 3] >= 128));
+  }
+
+  function readImagePixels() {
+    if (imagePixels) return imagePixels;
+    const factor = Math.min(1, 384 / Math.max(...size));
+    const surface = document.createElement("canvas");
+    const width = surface.width = Math.max(1, Math.round(size[0] * factor));
+    const height = surface.height = Math.max(1, Math.round(size[1] * factor));
+    const target = surface.getContext("2d", { willReadFrequently: true });
+    target.drawImage(currentImage, 0, 0, width, height);
+    const pixels = target.getImageData(0, 0, width, height).data;
+    target.setTransform(width / size[0], 0, 0, height / size[1], 0, 0);
+    imagePixels = { target, pixels, width, height };
+    return imagePixels;
+  }
+
+  function previewRegion(point) {
+    regionRequest = point;
+    suggestion = null;
+    try {
+      const neighbors = active().polygons;
+      if (contourTool()) {
+        const candidate = geometry.enclosedRegion(neighbors, size, point, $("kind").value);
+        if (candidate && validContour(candidate, size)) suggestion = candidate;
+        message(suggestion ? "Проверь границу и нажми «Принять контур»."
+          : "Свободная область не замкнута. Добавь недостающую границу или используй заливку.");
+        draw();
+        return;
+      }
+      const { target, pixels, width, height } = readImagePixels();
+      const excluded = selectionMask(target, neighbors);
+      const x = Math.min(width - 1, Math.floor(point[0] * width / size[0]));
+      const y = Math.min(height - 1, Math.floor(point[1] * height / size[1]));
+      const seed = y * width + x;
+      if (excluded[seed]) {
+        message("Выбери свободное место внутри объекта.");
+        draw();
+        return;
+      }
+      const selectedPixels = annotationRegions.flood(pixels, width, height, seed, excluded,
+        Number($("colorTolerance").value));
+      const shapes = geometry.polygonsFromMask(selectedPixels, width, height, size);
+      if (shapes.length === 1) {
+        const [outline, ...holes] = shapes[0];
+        const candidate = { label: $("kind").value, clipped: false, points: outline.slice(0, -1) };
+        if (holes.length) candidate.holes = holes.map(ring => ring.slice(0, -1));
+        const simpler = simplifyContour(candidate, size, neighbors, 1.25 * Math.max(size[0] / width, size[1] / height));
+        const parts = validContour(simpler, size) ? geometry.subtractOccupied(simpler, neighbors) : [];
+        if (parts.length === 1 && validContour(parts[0], size) && firstConflict(parts[0], neighbors) === -1) {
+          suggestion = parts[0];
+        }
+      }
+    } catch (_) {
+      suggestion = null;
+    }
+    message(suggestion ? "Проверь зелёный контур и нажми «Принять контур»."
+      : contourTool() ? "Не удалось построить границу между контурами."
+        : "Не удалось выделить связный участок. Попробуй другой допуск цвета.");
+    draw();
+  }
+
+  function moveVertex(points, index, point, neighbors, padding = 0, closed = false) {
+    const previous = points[index];
+    const next = geometry.blockedAt(previous, neighbors, padding) ? point
+      : geometry.limitSegment(previous, point, neighbors, padding);
+    const adjacent = closed ? [points.at(index - 1), points[(index + 1) % points.length]]
+      : [points[index - 1], points[index + 1]].filter(Boolean);
+    const canMove = adjacent.every(other => geometry.clearSegment(other, next, neighbors, padding));
+    if (next !== point || !canMove) {
+      message("Соседний контур ограничивает перемещение вершины.");
+    }
+    if (canMove) points[index] = next;
+  }
+
+  canvas.onpointerdown = event => {
+    if (!imageLoaded || original || event.button !== 0 || drag) return;
+    const point = canvasPoint(event);
+    if (copyingHole) {
+      const ring = geometry.holeAt(active().polygons, point);
+      if (!ring) { message("Щёлкни внутри готового просвета."); return; }
+      addContour({ label: $("kind").value, clipped: false, points: structuredClone(ring) });
+      return;
+    }
+    if (editingDraft) {
+      const draftPrevious = drawing.slice();
+      draftVertex = selectVertex(point, true, [drawing], false);
+      if (!draftVertex) { draw(); return; }
+      drag = { id: event.pointerId, draftPrevious };
+    } else if (marking) {
+      if ((active().review_marks || []).length >= 200) {
+        message("Слишком много пометок. Убери лишние перед добавлением.", true); return;
+      }
+      drawing = [point];
+      drag = { id: event.pointerId, reviewMark: true };
+      $("showReviewMarks").checked = true;
+    } else if (holeFor < 0 && mode !== "draw") {
+      if (mode === "select") { pick(hitContour(point)); return; }
+      let previous = edit ? structuredClone(edit.contour) : null;
+      if (edit) edit.vertex = selectVertex(point, true);
+      if (!edit?.vertex) {
+        const at = hitContour(point);
+        if (at < 0 || !pick(at, true)) { draw(); return; }
+        previous = structuredClone(edit.contour);
+        edit.vertex = selectVertex(point, false);
+      }
+      if (!edit.vertex) { draw(); return; }
+      drag = { id: event.pointerId, previous };
+    } else if (fillTool() || contourTool()) {
+      previewRegion(point);
+      return;
+    } else if (!markerTool() && $("tool").value === "points") {
+      extendOutline(point);
+      draw();
+      return;
+    } else {
+      if (drawing.length) {
+        if (drawing.length >= 3 && distance(point, drawing[0]) <= snapRadius()) { closePolygon(); return; }
+        if (distance(point, drawing.at(-1)) > snapRadius()) {
+          message("Продолжи от конца линии или нажми «Править линию».");
+          return;
+        }
+        drag = { id: event.pointerId, resumed: drawing.slice() };
+      } else {
+        extendOutline(point);
+        if (!drawing.length) return;
+        drag = { id: event.pointerId };
+      }
+    }
+    canvas.setPointerCapture(event.pointerId);
+    draw();
+  };
+
+  canvas.onpointermove = event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const point = canvasPoint(event);
+    if (editingDraft) moveVertex(drawing, draftVertex.index, point, neighboringContours(holeFor));
+    else if (edit) moveVertex(editRing(edit.vertex.ring), edit.vertex.index, point, neighboringContours(edit.index),
+      (edit.contour.stroke_width || 0) / 2, !edit.contour.stroke_width);
+    else if (drag.reviewMark) addPoint(point, 0.65);
+    else extendOutline(point, 0.65);
+    draw();
+  };
+
+  canvas.onpointerup = event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const { reviewMark, previous, draftPrevious, resumed } = drag;
+    drag = null;
+    if (draftPrevious) {
+      if (JSON.stringify(drawing) !== JSON.stringify(draftPrevious)) remember(draftHistory, draftPrevious);
+      draw();
+      return;
+    }
+    if (edit) {
+      if (JSON.stringify(edit.contour) !== JSON.stringify(previous)) remember(edit.history, previous);
+      draw();
+      return;
+    }
+    if (reviewMark) {
+      addPoint(canvasPoint(event), 0);
+      const entry = active();
+      const review_marks = [...(entry.review_marks || []), simplify(drawing)];
+      drawing = [];
+      message("Пометка сохранена.");
+      save({ ...entry, review_marks }); draw();
+      return;
+    }
+    extendOutline(canvasPoint(event));
+    const neighbors = neighboringContours(holeFor);
+    if (markerTool()) {
+      const width = Number($("width").value);
+      const safeChord = (a, b) => geometry.clearSegment(a, b, neighbors, width / 2);
+      const maxTolerance = Math.max(0.5, width * 0.4);
+      let reduced = drawing;
+      for (const factor of [0.65, 1.1, 1.6, 2.2]) {
+        const tolerance = Math.min(maxTolerance, Math.max(factor * displayUnit(), width * 0.15));
+        reduced = simplify(drawing, tolerance, safeChord);
+        if (reduced.length <= ROAD_VERTEX_LIMIT) break;
+      }
+      drawing = reduced;
+      if (drawing.length > ROAD_VERTEX_LIMIT) {
+        drawing = [];
+        message("Штрих слишком сложный. Разметь его более короткими участками.", true);
+        draw();
+        return;
+      }
+      if (drawing.length < 2) { drawing = []; message("Проведи маркером вдоль объекта.", true); draw(); return; }
+      const touches = drawing.some(point => point.some((value, axis) => value <= width / 2 || value >= size[axis] - width / 2));
+      if (!addContour({ label: $("kind").value, clipped: $("clipped").checked || touches, points: drawing, stroke_width: width })) {
+        drawing = [];
+        draw();
+      }
+    } else {
+      const finished = finishPencilStroke(drawing, snapRadius(), size, (a, b) => geometry.clearSegment(a, b, neighbors));
+      drawing = finished.points;
+      if (resumed) remember(draftHistory, resumed);
+      if (finished.closes) closePolygon();
+      else {
+        message("Замкни контур, продолжи от конца линии или нажми «Править линию».");
+        draw();
+      }
+    }
+  };
+
+  canvas.onpointercancel = event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    if (edit) { edit.contour = drag.previous; edit.vertex = null; }
+    else if (drag.draftPrevious) { drawing = drag.draftPrevious; draftVertex = null; }
+    else if (drag.resumed) drawing = drag.resumed;
+    else if (drag.reviewMark || markerPadding()) drawing = [];
+    drag = null;
+    draw();
+  };
+
+  function review(verdict) {
+    if (!canReview || !imageLoaded || !canNavigate()) return;
+    const entry = { ...active() }, note = $("reviewNote").value.trim();
+    if (verdict === "accepted" && entry.model_draft) {
+      message("Разметчик ещё не подтвердил черновик. Верни снимок на доработку.", true);
+      return;
+    }
+    if (verdict === "accepted" && !qualifies(entry)) {
+      message("Разметка пока неполная. Верни снимок разметчику с замечанием.", true); return;
+    }
+    if (verdict === "accepted" && !checkScene(entry)) return;
+    if (verdict === "changes_requested" && !note) {
+      message("Напиши, что нужно поправить.", true); $("reviewNote").focus(); return;
+    }
+    if (verdict === "accepted") entry.reviewed = true;
+    entry.qa_review = { status: verdict, note };
+    delete entry.feedback_note;
+    noteDrafts.delete(entry.id);
+    message(verdict === "accepted" ? "Снимок принят." : "Замечание сохранено.");
+    save(entry); refreshList();
+  }
+
+  function download() {
+    if (!canNavigate()) return;
+    const entries = canReview ? [...state.values()] : groupImages().map(item => state.get(item.id)).filter(Boolean);
+    if (!entries.length) { message("В этой группе пока нет разметки.", true); return; }
+    if (training && !training.exportStarted(entries)) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle(entries, canReview), null, 2)], { type: "application/json" }));
+    const file = document.createElement("a");
+    file.href = url;
+    const pack = catalog.number ? "_pack_" + String(catalog.number).padStart(2, "0") : "";
+    file.download = training ? "agrovision_training_annotations.json" : canReview ? "agrovision_review" + pack + ".json"
+      : "agrovision" + pack + "_group_" + String(group + 1).padStart(2, "0") + ".json";
+    document.body.append(file); file.click(); file.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (web?.browserDownload) training?.exportFinished(true);
+    message(reviewing ? "Сохраняется файл проверки." : "Сохраняется разметка группы.");
+  }
+
+  async function importJson(input, expectingModelDraft = false) {
+    const file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 32 * 1024 * 1024) throw new Error("Файл JSON слишком большой.");
+      const data = JSON.parse(await file.text());
+      if (!canNavigate()) return;
+      if (expectingModelDraft || data?.workflow === PREDICTION_WORKFLOW) {
+        if (reviewing) throw new Error("Открой черновик в программе «Разметка».");
+        const { added, protectedCount } = mergeModelDraft(data, catalog.id, byId, state);
+        if (!added.size) { message("Все снимки из черновика уже имеют разметку."); return; }
+        added.forEach((entry, id) => state.set(id, entry));
+        locateImage(catalog.images.find(item => added.has(item.id)).id);
+        message("Добавлено черновиков: " + added.size + ". Снимков с существующей разметкой пропущено: " + protectedCount + ".");
+        persist();
+        return;
+      }
+      const legacy = Boolean(catalog.previous_id && data?.package_id === catalog.previous_id);
+      if (!legacy && data?.review_scope !== "full_image") throw new Error("В файле нет подтверждения разметки всего кадра.");
+      const imported = readAnnotations(data, legacy ? catalog.previous_id : catalog.id, byId);
+      for (const entry of imported.values()) {
+        if (legacy) { entry.reviewed = false; entry.no_visible_fields = false; delete entry.qa_review; }
+        if (web?.save || data.workflow !== "independent_review") delete entry.qa_review;
+      }
+      const first = catalog.images.find(item => imported.has(item.id)).id;
+      if (reviewing) {
+        if (state.size && !confirm("Заменить текущий черновик проверки содержимым файла?")) return;
+        state = imported;
+        noteDrafts = new Map();
+        history.clear();
+      } else {
+        if ([...imported.keys()].some(id => state.has(id)) && !confirm("Заменить сохранённую разметку этих снимков?")) return;
+        imported.forEach((entry, id) => { state.set(id, entry); history.delete(id); });
+      }
+      locateImage(first);
+      message(legacy ? "Контуры загружены. Проверь весь кадр: прежняя отметка сброшена."
+        : "Загружено снимков: " + imported.size + ".");
+      persist();
+      training?.imported(imported);
+    } catch (error) { message(error.message, true); }
+  }
+  $("file").onchange = event => importJson(event.target);
+  $("modelDraftFile").onchange = event => importJson(event.target, true);
+
+  $("group").onchange = () => {
+    if (!canNavigate()) { $("group").value = String(group); return; }
+    group = Number($("group").value); index = 0; openImage(); message("");
+  };
+  $("image").onchange = () => {
+    if (!canNavigate()) { $("image").value = String(index); return; }
+    index = Number($("image").value); openImage(); message("");
+  };
+  function navigate(step) {
+    const next = index + step;
+    if (next >= 0 && next < groupImages().length && canNavigate()) { index = next; openImage(); message(""); }
+  }
+  $("prev").onclick = () => navigate(-1);
+  $("next").onclick = () => navigate(1);
+  zoom.onchange = () => {
+    canvas.style.width = training ? `calc(var(--training-map-size) * ${Number(zoom.value) / 100})` : zoom.value + "%";
+  };
+  viewport.addEventListener("wheel", event => {
+    if (event.ctrlKey) {
+      event.preventDefault();
+      if (drag || !event.deltaY) return;
+      const index = Math.max(0, Math.min(zoom.options.length - 1,
+        zoom.selectedIndex - Math.sign(event.deltaY)));
+      if (zoom.selectedIndex === index) return;
+      const before = canvas.getBoundingClientRect();
+      const x = (event.clientX - before.left) / before.width;
+      const y = (event.clientY - before.top) / before.height;
+      zoom.selectedIndex = index;
+      zoom.onchange();
+      const after = canvas.getBoundingClientRect();
+      viewport.scrollLeft += after.left + x * after.width - event.clientX;
+      viewport.scrollTop += after.top + y * after.height - event.clientY;
+    } else if (event.shiftKey) {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
+      viewport.scrollLeft += (event.deltaX || event.deltaY) * unit;
+    }
+  }, { passive: false });
+  $("kind").onchange = () => {
+    regionRequest = null;
+    if (edit && edit.contour.label !== $("kind").value) {
+      remember(edit.history, structuredClone(edit.contour));
+      edit.contour.label = $("kind").value;
+    }
+    draw();
+  };
+  function setMode(next) {
+    if (!reviewing && next === "edit" && drawing.length && $("tool").value === "pencil") {
+      if (!drag) { editingDraft = true; draw(); }
+      return;
+    }
+    if (reviewing || mode === next) return;
+    const hadEdit = Boolean(edit);
+    if (next === "edit" && suggestion) cancel();
+    if ((edit && !saveEdit()) || !canNavigate()) return;
+    copyingHole = false;
+    regionRequest = null;
+    mode = next;
+    if (!hadEdit) message("");
+    draw();
+  }
+  $("modeSelect").onclick = () => setMode("select");
+  $("modeDraw").onclick = () => setMode("draw");
+  $("modeEdit").onclick = () => setMode("edit");
+  $("copyHole").onclick = () => {
+    if (!imageLoaded || reviewing || (edit && !saveEdit()) || !canNavigate()) return;
+    copyingHole = !copyingHole;
+    if (copyingHole && original) original = false;
+    draw();
+  };
+  $("showOriginal").onclick = () => {
+    if (!imageLoaded || drag) return;
+    original = !original;
+    draw();
+  };
+  $("showUnmarked").onclick = () => {
+    if (!imageLoaded || !sceneCoverage) return;
+    showUnmarked = original || !showUnmarked;
+    original = false;
+    draw();
+  };
+  $("addHole").onclick = () => {
+    if (!imageLoaded || reviewing) return;
+    const contour = edit?.contour || active().polygons[selected];
+    if (!contour || contour.stroke_width) {
+      message("Выбери замкнутый контур в списке справа, например поле или облако.");
+      return;
+    }
+    if (edit && !saveEdit()) return;
+    if (!canNavigate()) return;
+    copyingHole = false;
+    holeFor = selected;
+    if (!["points", "pencil"].includes($("tool").value)) $("tool").value = "points";
+    draw();
+  };
+  $("tool").onchange = () => {
+    if (suggestion) message("Инструмент изменён. Черновой контур отменён.");
+    suggestion = regionRequest = null;
+    draw();
+  };
+  $("colorTolerance").oninput = () => { $("colorToleranceValue").textContent = $("colorTolerance").value; };
+  $("colorTolerance").onchange = () => { if (regionRequest && fillTool()) previewRegion(regionRequest); };
+  $("acceptSuggestion").onclick = () => {
+    if (!suggestion || original) return;
+    const touches = suggestion.points.some(point => point.some((coordinate, axis) =>
+      coordinate <= 0.25 || coordinate >= size[axis] - 0.25));
+    addContour({ ...suggestion, clipped: $("clipped").checked || touches });
+  };
+  $("pencilWidth").oninput = draw;
+  $("width").oninput = () => {
+    if (edit?.contour.stroke_width) {
+      edit.beforeWidth ??= structuredClone(edit.contour);
+      edit.contour.stroke_width = Number($("width").value);
+    }
+    draw();
+  };
+  $("width").onchange = () => {
+    if (!edit?.beforeWidth) return;
+    if (edit.beforeWidth.stroke_width !== edit.contour.stroke_width) remember(edit.history, edit.beforeWidth);
+    delete edit.beforeWidth;
+  };
+  $("clipped").onchange = () => {
+    if (!edit || edit.contour.clipped === $("clipped").checked) return;
+    remember(edit.history, structuredClone(edit.contour));
+    edit.contour.clipped = $("clipped").checked;
+  };
+  $("closePolygon").onclick = closePolygon;
+  $("editDraft").onclick = () => {
+    editingDraft = !editingDraft;
+    draftVertex = null;
+    draw();
+  };
+  $("undoPoint").onclick = () => {
+    if (drag || !drawing.length) return;
+    remember(draftHistory, drawing.slice());
+    drawing.splice(draftVertex?.index ?? drawing.length - 1, 1);
+    draftVertex = null;
+    if (!drawing.length) editingDraft = false;
+    draw();
+  };
+  $("cancelPolygon").onclick = cancel;
+  $("saveEdit").onclick = saveEdit;
+  $("cancelEdit").onclick = cancel;
+  $("removeVertex").onclick = removeVertex;
+  $("removeHole").onclick = () => {
+    if (!edit?.vertex?.ring || drag) return;
+    remember(edit.history, structuredClone(edit.contour));
+    edit.contour.holes.splice(edit.vertex.ring - 1, 1);
+    if (!edit.contour.holes.length) delete edit.contour.holes;
+    edit.vertex = null;
+    draw();
+  };
+  $("simplifyEdit").onclick = () => {
+    if (!edit || drag) return;
+    const item = edit.contour;
+    const neighbors = neighboringContours(edit.index);
+    const padding = (item.stroke_width || 0) / 2;
+    const safeChord = (a, b) => geometry.clearSegment(a, b, neighbors, padding);
+    const tolerance = Math.max(0.65 * displayUnit(), padding * 0.3);
+    const points = item.stroke_width ? simplify(item.points, tolerance, safeChord)
+      : simplify([...item.points, item.points[0]], tolerance, safeChord).slice(0, -1);
+    if (points.length === item.points.length || !canSaveContour({ ...item, points }, active(), edit.index)) {
+      message("Дополнительные вершины нужны, чтобы сохранить границу.");
+      return;
+    }
+    remember(edit.history, structuredClone(item));
+    edit.contour = { ...item, points };
+    edit.vertex = null;
+    message("Вершин осталось: " + points.length + ".");
+    draw();
+  };
+  canvas.onkeydown = event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (edit) saveEdit();
+      else if (suggestion) $("acceptSuggestion").click();
+      else if (drawing.length && !fillTool() && !contourTool()) closePolygon();
+    }
+    if (event.key === "Delete" && edit) { event.preventDefault(); removeVertex(); }
+    if (event.key === "Backspace") { event.preventDefault(); $("undoPoint").click(); }
+  };
+  document.addEventListener("keydown", event => {
+    if ((event.code === "Space" || event.key === " ") && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.target.isContentEditable && !event.target.closest?.("input, textarea, select")) {
+      event.preventDefault();
+      if (!event.repeat) $("showOriginal").click();
+      return;
+    }
+    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
+        (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
+      if (event.target.isContentEditable || event.target.closest?.("textarea, input[type=text]")) return;
+      event.preventDefault();
+      if (!event.repeat) undo();
+      return;
+    }
+    if (event.key === "Escape" && (suggestion || edit || drag || drawing.length || marking || copyingHole || holeFor >= 0)) {
+      event.preventDefault();
+      cancel();
+    }
+  });
+  $("empty").onchange = () => {
+    if (!canNavigate()) { $("empty").checked = active().no_visible_fields; return; }
+    changed({ ...active(), no_visible_fields: $("empty").checked });
+    refreshList();
+  };
+  $("reviewed").onclick = () => {
+    if (!imageLoaded || !canNavigate()) return;
+    const entry = active();
+    if (!qualifies(entry)) {
+      message("Добавь поле, спорную зону или отметь, что полей не видно.", true); return;
+    }
+    if (!checkScene(entry)) return;
+    message("Разметка отмечена готовой.");
+    const ready = { ...entry, reviewed: true };
+    if (ready.model_draft) {
+      delete ready.model_draft;
+      ready.model_assisted = true;
+    }
+    save(ready); refreshList();
+  };
+  $("reviewNote").oninput = () => noteDrafts.set(activeId(), $("reviewNote").value);
+  $("showReviewMarks").onchange = draw;
+  $("markReview").onclick = () => {
+    if (!canReview || !imageLoaded || !canNavigate()) return;
+    marking = !marking;
+    if (marking) $("showReviewMarks").checked = true;
+    draw();
+  };
+  $("undoReviewMark").onclick = () => {
+    if (!canReview || !canNavigate()) return;
+    const entry = active();
+    if (!entry.review_marks?.length) return;
+    save({ ...entry, review_marks: entry.review_marks.slice(0, -1) }); draw();
+  };
+  $("accept").onclick = () => review("accepted");
+  $("returnReview").onclick = () => review("changes_requested");
+  $("export").onclick = download;
+  $("import").onclick = () => { if (canNavigate()) $("file").click(); };
+  $("importModelDraft").onclick = () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); };
+  window.annotationHasPendingWork = () => Boolean(suggestion || drawing.length || edit || drag || holeFor >= 0 ||
+    localSaveFailed || noteDrafts.size);
+  window.annotationExportFinished = (saved, cancelled) => {
+    message(saved ? "JSON сохранён." : cancelled ? "Сохранение отменено." : "Не удалось сохранить JSON.", !saved && !cancelled);
+    training?.exportFinished(saved);
+  };
+  window.addEventListener("beforeunload", event => {
+    if (window.annotationHasPendingWork()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+  if (reviewing) {
+    document.title = "AgroVision · Проверка разметки";
+    $("pageTitle").textContent = "Проверка разметки";
+    canvas.setAttribute("aria-label", "Снимок для проверки");
+  }
+  state = web?.save ? new Map((web.annotations?.images || []).map(item => [item.id, item]))
+    : restore(reviewing ? storageKey + "-qa" : storageKey);
+  if (web?.save) {
+    web.collect = () => {
+      if (!canNavigate()) throw new Error("Сначала заверши текущий контур или нажми Esc.");
+      return bundle([...state.values()], canReview);
+    };
+    web.setMessage = message;
+  }
+  training?.connect({
+    read: (id = activeId()) => record(id),
+    busy: () => Boolean(drawing.length || edit || drag || suggestion || holeFor >= 0 || copyingHole),
+    reset: () => {
+      const id = activeId();
+      state.delete(id);
+      history.delete(id);
+      persist();
+      original = false;
+      openImage();
+    },
+  });
+  locateImage();
+}
+
+if (typeof document === "undefined") {
+  module.exports = { validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
+} else {
+  const web = window.agroWeb;
+  if (web?.catalog || typeof ANNOTATION_CATALOG !== "undefined") {
+    start(web?.catalog || ANNOTATION_CATALOG, document.body.dataset.role, window.annotationTraining, web);
+  }
+}

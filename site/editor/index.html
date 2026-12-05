@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgroVision · Разметка полей</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; background: #15191f; color: #edf1f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; max-width: 1680px; padding: 22px; }
+    h1 { margin: 0 0 16px; font-size: 25px; }
+    h2 { margin: 0; font-size: 17px; }
+    main { display: grid; grid-template-columns: 204px minmax(0, 1fr) 315px; gap: 16px; }
+    section, aside { background: #20262e; border: 1px solid #3b4655; border-radius: 12px; padding: 14px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .stack { display: grid; gap: 12px; align-content: start; }
+    button, select, input, textarea { font: inherit; accent-color: #aec4ef; }
+    button, select, textarea { color: #ecf1fa; background: #2c3747; border: 1px solid #53647c; padding: 6px 10px; border-radius: 7px; }
+    button:hover:not(:disabled) { border-color: #bacbee; }
+    button:disabled { opacity: .45; }
+    button.primary { background: #445a7e; font-weight: 600; }
+    button:focus-visible, select:focus-visible, canvas:focus-visible, textarea:focus-visible { outline: 2px solid #ccd9f5; outline-offset: 2px; }
+    select { max-width: 100%; }
+    .viewport { max-height: 72vh; overflow: auto; border: 1px solid #526073; margin-top: 12px; border-radius: 6px; background: #131820; }
+    canvas { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: none; }
+    .hint { color: #c7cfda; margin: 0; font-size: 13px; }
+    #imageDetails:empty { display: none; }
+    .review-returned { color: #ffb9b1; background: #3c2425; border: 1px solid #aa625d; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    button[aria-pressed="true"] { background: #3a4d69; border-color: #b1c8f4; }
+    #markReview[aria-pressed="true"] { background: #4b2c2b; border-color: #e99187; }
+    .separator { border-top: 1px solid #3b4655; padding-top: 10px; }
+    #status { color: #d3e0f8; min-height: 1.5em; margin-top: 8px; }
+    #status.error { color: #ffccba; }
+    #objects { padding: 0; margin: 0; list-style: none; max-height: 190px; overflow: auto; }
+    #objects li { display: flex; gap: 6px; align-items: center; border: 1px solid transparent; border-radius: 7px; padding: 3px; }
+    #objects li.selected { background: #354560; border-color: #a9bde6; }
+    #objects .pick { flex: 1; text-align: left; background: transparent; border-color: transparent; min-width: 0; }
+    #objects button { padding: 4px 7px; font-size: 13px; }
+    label.check { display: flex; gap: 7px; align-items: start; }
+    textarea { width: 100%; resize: vertical; }
+    body[data-role="review"] .annotation-only { display: none !important; }
+    body[data-role="annotation"]:not(.online-review) .review-only { display: none !important; }
+    [hidden] { display: none !important; }
+    #sceneSummary { align-self: start; }
+    #sceneSummary progress { width: 100%; height: 10px; }
+    #classAreas { display: grid; gap: 5px; }
+    #classAreas button { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; text-align: left; padding: 4px 7px; font-size: 13px; }
+    #classAreas button span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    @media(max-width: 1110px) {
+      main { grid-template-columns: minmax(0, 1fr) 300px; }
+      #sceneSummary { grid-column: 1 / -1; }
+      #classAreas { grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); }
+    }
+    @media(max-width: 850px) { main { grid-template-columns: 1fr; } body { padding: 12px; } }
+  </style>
+</head>
+<body data-role="annotation">
+  <h1 id="pageTitle">Разметка полей</h1>
+  <main>
+    <aside id="sceneSummary" class="stack" aria-label="Площади на снимке">
+      <h2>Покрытие снимка</h2>
+      <div><strong id="coverageValue">0%</strong> <span class="hint">размечено</span></div>
+      <progress id="coverageBar" max="100" value="0" aria-label="Доля площади снимка с разметкой"></progress>
+      <div id="coverageGoal" hidden></div>
+      <div id="classAreas" aria-label="Доля от всего снимка"></div>
+      <button id="showUnmarked" aria-pressed="false">Подсветить неразмеченное</button>
+    </aside>
+    <section aria-label="Спутниковый снимок">
+      <div class="row">
+        <label for="group">Группа</label><select id="group"></select>
+        <button id="prev" title="Предыдущий снимок">←</button>
+        <label for="image">Снимок</label><select id="image"></select>
+        <button id="next" title="Следующий снимок">→</button>
+        <label for="zoom">Масштаб</label><select id="zoom"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option></select>
+      </div>
+      <div class="row" style="margin-top: 10px" aria-label="Действие на снимке">
+        <div class="row annotation-only" id="modes">
+        <button id="modeDraw" aria-pressed="false">Строить контур</button>
+        <button id="modeEdit" aria-pressed="false">Править контур</button>
+        <button id="modeSelect" aria-pressed="true">Выбрать контур</button>
+        <button id="addHole" title="Просвет внутри выбранного замкнутого контура">Вырезать просвет</button>
+        <button id="copyHole" aria-pressed="false">Контур по просвету</button>
+        </div>
+        <button id="showOriginal" aria-pressed="false" aria-keyshortcuts="Space" title="Показать исходный снимок (Пробел)" style="margin-left: auto">Показать оригинал</button>
+      </div>
+      <div class="viewport"><canvas id="map" width="900" height="900" tabindex="0" aria-label="Снимок для разметки"></canvas></div>
+      <div id="status" role="status"></div>
+    </section>
+    <aside class="stack" aria-label="Управление разметкой">
+      <h2 id="imageTitle"></h2>
+      <p class="hint" id="imageDetails"></p>
+      <p class="hint review-returned" id="draftNotice" hidden>Черновые контуры модели. Проверь весь снимок, исправь границы и добавь пропущенные объекты.</p>
+      <label id="kindLabel" for="kind" class="annotation-only">Что обводишь</label>
+      <select id="kind" class="annotation-only">
+        <option value="field">Поле</option><option value="uncultivated_field">Необрабатываемое поле</option>
+        <option value="cloud">Облако</option><option value="cloud_shadow">Тень облака</option>
+        <option value="uncertain">Неясная граница или объект</option>
+        <option value="trees">Лес или лесополоса</option><option value="water">Вода или канал</option>
+        <option value="road">Дорога</option><option value="buildings">Застройка</option>
+      </select>
+      <div class="row annotation-only" id="drawingTool"><label for="tool">Инструмент</label>
+        <select id="tool"><option value="points">Точки</option><option value="pencil">Карандаш</option>
+          <option id="markerOption" value="marker" hidden>Маркер</option>
+          <option value="fill">Заливка</option><option value="contour">Контуровка</option></select>
+      </div>
+      <div class="row annotation-only" id="colorTool" hidden>
+        <label for="colorTolerance">Допуск цвета</label>
+        <input id="colorTolerance" type="range" min="8" max="96" value="32">
+        <output id="colorToleranceValue" for="colorTolerance">32</output>
+      </div>
+      <div class="row annotation-only" id="pencilTool" hidden><label for="pencilWidth">Толщина карандаша</label>
+        <input id="pencilWidth" type="range" min="1" max="12" value="3">
+        <output id="pencilWidthValue" for="pencilWidth">3 пикс.</output>
+      </div>
+      <div class="row annotation-only" id="roadTool" hidden><label for="width">Толщина маркера</label>
+        <input id="width" type="range" min="1" max="30" value="5">
+        <output id="widthValue" for="width">5 пикс.</output>
+      </div>
+      <p class="hint" id="drawingHint"></p>
+      <label id="clippedLabel" class="check annotation-only"><input id="clipped" type="checkbox"> Часть контура уходит за край снимка</label>
+      <div class="row annotation-only" id="drawingActions">
+        <button id="closePolygon" class="primary">Замкнуть контур</button>
+        <button id="undoPoint">Убрать точку</button><button id="cancelPolygon">Отменить</button>
+        <button id="editDraft" hidden>Править линию</button>
+        <button id="acceptSuggestion" class="primary" hidden>Принять контур</button>
+      </div>
+      <div class="row annotation-only" id="editActions" hidden>
+        <button id="saveEdit" class="primary">Сохранить правку</button>
+        <button id="removeVertex">Убрать вершину</button><button id="cancelEdit">Отменить правку</button>
+        <button id="removeHole" hidden>Удалить просвет</button>
+        <button id="simplifyEdit" hidden>Упростить вершины</button>
+      </div>
+      <ul id="objects" aria-label="Сохранённые контуры"></ul>
+      <p id="feedback" class="hint" hidden></p>
+      <label id="reviewMarksLayer" class="check" hidden><input id="showReviewMarks" type="checkbox" checked> Показывать пометки проверяющего</label>
+      <div class="stack separator">
+        <label class="check annotation-only"><input id="empty" type="checkbox"> На снимке видимых полей нет</label>
+        <button id="reviewed" class="primary annotation-only">Разметка готова</button>
+        <div id="reviewPanel" class="stack review-only" hidden>
+          <p class="hint" id="reviewState"></p>
+          <div class="row">
+            <button id="markReview" aria-pressed="false">Пометить на снимке</button>
+            <button id="undoReviewMark">Убрать последнюю пометку</button>
+          </div>
+          <label for="reviewNote">Замечание по снимку</label>
+          <textarea id="reviewNote" rows="2" maxlength="1000"></textarea>
+          <div class="row"><button id="accept" class="primary">Принять снимок</button><button id="returnReview">На доработку</button></div>
+        </div>
+        <p class="hint" id="progress"></p>
+        <div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>
+        <button id="importModelDraft" class="annotation-only">Загрузить черновик модели</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <input id="modelDraftFile" type="file" accept=".json,application/json" hidden>
+      </div>
+    </aside>
+  </main>
+  <script src="../load-editor.js"></script>
+  <script src="vendor/polygon-clipping.umd.min.js"></script>
+  <script src="geometry.js"></script>
+  <script src="regions.js"></script>
+  <script src="annotation.js"></script>
+</body>
+</html>

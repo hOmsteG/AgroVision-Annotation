@@ -1,0 +1,307 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { openStore, Problem } = require('./store.cjs');
+const { readAnnotations } = require('../site/editor/annotation.js');
+const { interiorsOverlap } = require('../site/editor/geometry.js');
+const grade = require('./grade.cjs');
+const { restoreAnswers } = require('../site/quick/questions.js');
+
+const root = path.resolve(__dirname, '../site');
+const schema = 'agrovision-field-annotations-v1';
+const media = { '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+
+function json(response, value, status = 200) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+
+async function body(request, limit = 1_000_000) {
+  if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new Problem(415, 'Ожидается JSON.');
+  if (Number(request.headers['content-length']) > limit) throw new Problem(413, 'Файл слишком большой.');
+  let length = 0;
+  const parts = [];
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > limit) throw new Problem(413, 'Файл слишком большой.');
+    parts.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(parts).toString('utf-8'));
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data;
+  } catch { throw new Problem(400, 'Не удалось прочитать JSON.'); }
+}
+
+function serve(response, filename, cache = 'no-store') {
+  if (!fs.existsSync(filename) || !fs.statSync(filename).isFile()) throw new Problem(404, 'Файл не найден.');
+  const type = media[path.extname(filename)] || 'application/octet-stream';
+  response.writeHead(200, { 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : ''), 'Cache-Control': cache });
+  fs.createReadStream(filename).pipe(response);
+}
+
+function annotationBundle(group, images, review = false) {
+  const result = { schema, package_id: group.package, review_scope: 'full_image', coordinate_system: 'image pixels, top-left origin', images };
+  if (review) result.workflow = 'independent_review';
+  return result;
+}
+
+function normalize(group, bundle, review, requireReady = false) {
+  const byId = new Map(group.images.map(item => [item.id, item]));
+  try {
+    const records = [...readAnnotations(bundle, group.package, byId).values()];
+    for (const record of records) {
+      if (!review) {
+        delete record.qa_review;
+        delete record.review_marks;
+        delete record.feedback_note;
+      }
+      if (requireReady && (!record.reviewed || record.model_draft)) throw new Error(`Отметь снимок ${record.id} готовым.`);
+      if ((requireReady || record.qa_review?.status === 'accepted') && record.polygons.some((contour, index) =>
+        record.polygons.slice(0, index).some(other => interiorsOverlap(contour, other)))) {
+        throw new Error(`На снимке ${record.id} перекрываются контуры.`);
+      }
+    }
+    if (requireReady && records.length !== byId.size) throw new Error('Отметь готовыми все снимки группы.');
+    return annotationBundle(group, records, review);
+  } catch (error) { throw new Problem(400, error.message); }
+}
+
+function gradeLesson(course, lesson, entry, roundTrip) {
+  let record;
+  try {
+    record = readAnnotations({ schema, package_id: course.id, images: [entry] }, course.id, new Set([lesson.id])).get(lesson.id);
+  } catch { return { accepted: false, feedback: [`Заверши задание «${lesson.title}».`] }; }
+  return grade.check(lesson, record, roundTrip);
+}
+
+function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse, database = path.join(runtime, 'portal.db') }) {
+  const catalog = suppliedCatalog ?? JSON.parse(fs.readFileSync(path.join(runtime, 'catalog.json'), 'utf8'));
+  const course = suppliedCourse ?? JSON.parse(fs.readFileSync(path.join(runtime, 'course.json'), 'utf8'));
+  const groupMeta = new Map(catalog.groups.map(item => [item.id, item]));
+  const quickByScene = new Map(Object.entries(catalog.quick.frames));
+  const store = openStore(database, catalog);
+  const { db } = store;
+  const attempts = new Map();
+  const canReview = user => user.role === 'admin' || user.role === 'reviewer';
+  const getMeta = id => {
+    if (!groupMeta.has(id)) throw new Problem(404, 'Группа не найдена.');
+    return groupMeta.get(id);
+  };
+  const dataOf = group => JSON.parse(group.draft ?? 'null');
+  const reviewOf = group => JSON.parse(group.review ?? 'null');
+  const getListItem = row => ({ id: row.id, name: getMeta(row.id).name, status: row.status, updated: row.updated,
+    size: getMeta(row.id).images.length, owner: row.owner_name, note: row.note });
+
+  function context(user, row, mode = '') {
+    const review = canReview(user) && row.status === 'submitted';
+    const own = row.owner === user.id && user.trained;
+    if (mode === 'review' && !review) throw new Problem(403, 'Группа недоступна для проверки.');
+    if (!review && !own) throw new Problem(403, 'Группа недоступна.');
+    const meta = getMeta(row.id);
+    const refs = meta.images.map(item => ({ ...item, image: `/api/image/groups/${row.id}/${encodeURIComponent(item.id)}` }));
+    const annotations = review ? (reviewOf(row) || dataOf(row)) : dataOf(row);
+    if (!review && row.status === 'returned' && annotations) {
+      const notes = new Map(reviewOf(row)?.images.map(item => [item.id, item]));
+      for (const item of annotations.images) {
+        const verdict = notes.get(item.id);
+        if (!verdict) continue;
+        item.feedback_note = verdict.qa_review?.note || row.note;
+        item.review_marks = verdict.review_marks;
+      }
+    }
+    return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review ? undefined : meta.draft },
+      annotations, revision: row.revision, review, name: meta.name, status: row.status,
+      writable: review || ['working', 'returned'].includes(row.status), note: row.note };
+  }
+
+  async function route(request, response, url) {
+    const method = request.method;
+    const parts = url.pathname.split('/').slice(2).map(decodeURIComponent);
+    const [section, id, action, asset] = parts;
+    const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+    if (section === 'login' && method === 'POST') {
+      const key = request.socket.remoteAddress;
+      const now = Date.now();
+      for (const [address, info] of attempts) if (info.until < now) attempts.delete(address);
+      const record = attempts.get(key) ?? { count: 0, until: now + 5 * 60 * 1000 };
+      if (record.count >= 10) throw new Problem(429, 'Слишком много попыток. Повтори через несколько минут.');
+      const { login, password } = await body(request, 4096);
+      record.count++;
+      attempts.set(key, record);
+      const result = store.login(login, password);
+      attempts.delete(key);
+      return json(response, result);
+    }
+    const user = store.session(token);
+    if (!user) throw new Problem(401, 'Войди в аккаунт.');
+    if (section === 'logout' && method === 'POST') {
+      db.prepare('DELETE FROM sessions WHERE digest=?').run(store.hashToken(token));
+      return json(response, {});
+    }
+    if (section === 'password' && method === 'POST' && user.change_password) {
+      const { password } = await body(request, 4096);
+      store.replacePassword(user.id, password, false, token);
+      return json(response, store.session(token));
+    }
+    if (user.change_password) throw new Problem(403, 'Сначала смени временный пароль.');
+
+    if (section === 'accounts' && user.role === 'admin') {
+      if (method === 'GET') return json(response, db.prepare('SELECT id,login,name,role,active,trained FROM users ORDER BY id').all());
+      if (method === 'POST') return json(response, store.addUser(await body(request, 8192)), 201);
+      if (method === 'PATCH' && /^\d+$/.test(id)) return json(response, store.accountUpdate(user, Number(id), await body(request, 8192)));
+    }
+    if (section === 'training' && method === 'POST' && user.role === 'annotator') {
+      const { entry, annotations, roundTrip } = await body(request);
+      if (id) {
+        const lesson = course.lessons.find(item => item.id === id);
+        if (!lesson) throw new Problem(404, 'Задание не найдено.');
+        return json(response, gradeLesson(course, lesson, entry, roundTrip));
+      }
+      for (const lesson of course.lessons) {
+        const result = gradeLesson(course, lesson, annotations?.[lesson.id], roundTrip);
+        if (!result.accepted) throw new Problem(400, `${lesson.title}. ${result.feedback[0]}`);
+      }
+      db.prepare('UPDATE users SET trained=1 WHERE id=?').run(user.id);
+      return json(response, store.session(token));
+    }
+    if (section === 'notifications') {
+      if (method === 'GET') return json(response, db.prepare('SELECT id,kind,group_id,created,seen FROM notifications WHERE receiver=? ORDER BY id DESC LIMIT 60').all(user.id)
+        .map(item => ({ ...item, group: getMeta(item.group_id).name })));
+      if (method === 'POST') {
+        db.prepare('UPDATE notifications SET seen=1 WHERE receiver=?').run(user.id);
+        return json(response, {});
+      }
+    }
+    if (section === 'groups') {
+      if (method === 'GET' && !id) {
+        if (user.role === 'annotator' && !user.trained) return json(response, []);
+        const base = 'SELECT g.*,u.name AS owner_name FROM groups g LEFT JOIN users u ON u.id=g.owner';
+        const rows = canReview(user) ? db.prepare(base + (user.role === 'admin'
+          ? " WHERE g.status != 'available' ORDER BY g.status != 'submitted',g.updated DESC"
+          : " WHERE g.status IN ('submitted','accepted') ORDER BY g.status != 'submitted',g.updated DESC")).all()
+          : db.prepare(base + " WHERE g.status='available' OR (g.owner=? AND g.status IN ('working','submitted','returned')) ORDER BY g.status='available',g.id").all(user.id);
+        return json(response, rows.map(getListItem));
+      }
+      const meta = getMeta(id);
+      if (action === 'claim' && method === 'POST' && user.role === 'annotator' && user.trained) {
+        const claimed = store.claim(user, id);
+        return json(response, context(user, claimed));
+      }
+      const current = store.group(id);
+      if (action === 'release' && method === 'POST' && user.role === 'admin') {
+        store.release(current, user);
+        return json(response, {});
+      }
+      const work = context(user, current);
+      if (method === 'GET' && !action && (work.writable || current.status === 'submitted')) return json(response, work);
+      if (!work.writable) throw new Problem(403, 'Группа закрыта для правок.');
+      if (!['draft', 'submit', 'review'].includes(action) || method !== 'PUT') throw new Problem(404, 'Действие не найдено.');
+      const input = await body(request, 12 * 1024 * 1024);
+      if (input.revision !== current.revision) throw new Problem(409, 'Группа изменилась в другом окне. Открой её заново.');
+      if (action === 'submit' && work.review || action === 'review' && !work.review) throw new Problem(403, 'Действие недоступно.');
+      if (action === 'review' && !['accepted', 'returned'].includes(input.verdict)) throw new Problem(400, 'Выбери решение по группе.');
+      const normalized = input.annotations?.images?.length === 0 && action === 'draft' && !work.review
+        ? annotationBundle(meta, []) : normalize(meta, input.annotations, work.review, action === 'submit');
+      const serialized = JSON.stringify(normalized);
+      const saved = work.review ? { review: serialized } : { draft: serialized };
+      if (action === 'submit') Object.assign(saved, { status: 'submitted', review: null, note: '', kind: 'submitted' });
+      if (action === 'review') {
+        const note = typeof input.note === 'string' ? input.note.trim() : '';
+        if (note.length > 1000 || input.verdict === 'returned' && !note) throw new Problem(400, 'Впиши замечание к группе до 1000 символов.');
+        if (input.verdict === 'accepted' && (normalized.images.length !== meta.images.length ||
+          normalized.images.some(item => item.qa_review?.status !== 'accepted'))) {
+          throw new Problem(400, 'Сначала прими каждый снимок в редакторе проверки.');
+        }
+        Object.assign(saved, { status: input.verdict, note, kind: input.verdict });
+        if (input.verdict === 'returned') {
+          // Keep reviewer corrections when the group reopens for its annotator.
+          saved.draft = JSON.stringify(normalize(meta, structuredClone(normalized), false));
+        }
+      }
+      const updated = store.writeGroup(current, user, saved);
+      return json(response, { revision: updated.revision, status: updated.status });
+    }
+    if (section === 'exports' && canReview(user) && method === 'GET') {
+      const row = store.group(id);
+      if (!row || row.status !== 'accepted') throw new Problem(404, 'Группа ещё не принята.');
+      response.setHeader('Content-Disposition', `attachment; filename="agrovision_review_${row.id}.json"`);
+      return json(response, reviewOf(row));
+    }
+    if (section === 'quick') {
+      if (user.role === 'annotator' && !user.trained) throw new Problem(403, 'Сначала пройди обучение.');
+      if (method === 'GET') {
+        return json(response, { catalog: { ...catalog.quick, frames: Object.fromEntries([...quickByScene].map(([scene, frame]) =>
+          [scene, { ...frame, image: `/api/image/quick/${encodeURIComponent(scene)}` }])) },
+        answers: db.prepare('SELECT data FROM quick_answers WHERE user_id=?').all(user.id).map(row => JSON.parse(row.data)) });
+      }
+      if (method === 'PUT') {
+        const data = await body(request, 8_000_000);
+        try { restoreAnswers(data, catalog.quick); } catch (error) { throw new Problem(400, error.message); }
+        if (data.answers.length > 30000) throw new Problem(400, 'Слишком много ответов.');
+        const insert = db.prepare('INSERT INTO quick_answers VALUES (?,?,?) ON CONFLICT(user_id,question) DO UPDATE SET data=excluded.data');
+        store.transaction(() => data.answers.forEach(row => insert.run(user.id, row.id, JSON.stringify(row))));
+        return json(response, {});
+      }
+    }
+    if (section === 'image' && method === 'GET') {
+      if (id === 'quick' && (canReview(user) || user.trained) && quickByScene.has(action)) return serve(response, path.join(runtime, 'quick', quickByScene.get(action).image));
+      if (id === 'groups') {
+        const group = getMeta(action);
+        context(user, store.group(group.id));
+        const frame = group.images.find(item => item.id === asset);
+        if (frame) return serve(response, path.join(runtime, 'images', group.id, frame.image));
+      }
+    }
+    throw new Problem(404, 'Действие не найдено.');
+  }
+
+  const server = http.createServer(async (request, response) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const url = new URL(request.url, 'http://localhost');
+      const remoteOrigin = request.headers.origin;
+      if (url.pathname.startsWith('/api/')) {
+        const same = remoteOrigin && ["http://", "https://"].some(scheme => remoteOrigin === scheme + request.headers.host);
+        if (remoteOrigin && !same && !origins.includes(remoteOrigin)) throw new Problem(403, 'Этот адрес сайта не разрешён.');
+        if (remoteOrigin) {
+          response.setHeader('Vary', 'Origin');
+          response.setHeader('Access-Control-Allow-Origin', remoteOrigin);
+          response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
+          response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        }
+        if (request.method === 'OPTIONS') { response.writeHead(204); return response.end(); }
+        return await route(request, response, url);
+      }
+      if (request.method !== 'GET') throw new Problem(405, 'Метод недоступен.');
+      if (url.pathname === '/api-config.js') { response.writeHead(200, { 'Content-Type': 'text/javascript' }); return response.end('window.AGRO_API = "";'); }
+      const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+      const target = path.resolve(root, '.' + relative);
+      if (!target.startsWith(root + path.sep)) throw new Problem(404, 'Страница не найдена.');
+      response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
+      return serve(response, target);
+    } catch (error) {
+      if (error instanceof Problem) return json(response, { error: error.message }, error.status);
+      console.error(error);
+      return json(response, { error: 'Ошибка сервера. Попробуй ещё раз.' }, 500);
+    }
+  });
+  return { server, store };
+}
+
+if (require.main === module) {
+  const runtime = path.resolve(process.env.AGRO_RUNTIME || 'runtime');
+  const { server, store } = createServer({ runtime, origins: (process.env.AGRO_ORIGINS || '').split(',').filter(Boolean) });
+  if (process.argv[2] === 'init-admin') {
+    const password = fs.readFileSync(0, 'utf-8').trim();
+    if (store.db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) throw Error('The initial administrator already exists.');
+    store.addUser({ login: process.argv[3], name: process.argv[4], role: 'admin' }, password);
+    console.log('Administrator account created.');
+  } else {
+    const host = process.env.AGRO_BIND || '127.0.0.1';
+    server.listen(Number(process.env.PORT || 8787), host, () => console.log('AgroVision annotation API is ready.'));
+  }
+}
+
+module.exports = { createServer, annotationBundle };

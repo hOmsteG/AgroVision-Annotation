@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>AgroVision · Разметка</title>
+  <link rel="stylesheet" href="portal.css">
+  <script defer src="api-config.js"></script>
+  <script defer src="portal.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">A</span><div>AgroVision <small>Разметка снимков</small></div></div>
+    <div id="profile" class="profile" hidden><div><strong id="profileName"></strong><small id="profileRole"></small></div><button id="logout" class="light">Выйти</button></div>
+  </header>
+  <div id="loginPage" class="entry">
+    <section class="entry-brand" aria-hidden="true"><div class="field-texture"></div><div>AgroVision</div></section>
+    <section class="entry-form">
+      <h1>Вход в разметку</h1>
+      <p class="muted">Введи логин и пароль, выданные администратором.</p>
+      <form id="loginForm"><label>Логин<input name="login" autocomplete="username" maxlength="32" required></label>
+        <label>Пароль<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button class="primary">Войти</button></form>
+      <p id="loginStatus" class="error" role="alert"></p>
+    </section>
+  </div>
+  <div id="changePage" class="entry single" hidden>
+    <section class="entry-form"><h1>Смена временного пароля</h1><form id="changeForm">
+      <label>Новый пароль<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      <label>Повтори пароль<input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      <button class="primary">Сохранить пароль</button>
+    </form><p id="changeStatus" class="error" role="alert"></p></section>
+  </div>
+  <div id="workspace" hidden>
+    <nav id="nav" aria-label="Разделы сайта">
+      <button data-tab="groups">Группы</button><button data-tab="training">Обучение</button>
+      <button data-tab="quick">Быстрые вопросы <span class="beta">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span></button>
+      <button data-tab="notifications">Уведомления <span id="unread" hidden></span></button><button data-tab="accounts">Аккаунты</button>
+    </nav>
+    <main id="main"></main>
+    <p id="status" class="feedback" role="status" hidden></p>
+  </div>
+  <template id="accountsTemplate"><div class="new-account"><h2>Новый аккаунт</h2><form id="newAccount">
+    <label>Имя<input name="name" maxlength="120" required></label><label>Логин<input name="login" maxlength="32" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" required></label>
+    <label>Роль<select name="role"><option value="annotator">Разметчик</option><option value="reviewer">Проверяющий</option><option value="admin">Администратор</option></select></label>
+    <button class="primary">Создать аккаунт</button></form></div><div id="accountList"></div></template>
+  <dialog id="secretDialog"><form method="dialog"><h2>Временный пароль</h2><p>Передай его владельцу аккаунта. Он сменит пароль при первом входе.</p><output id="oneTimePassword"></output><button class="primary">Закрыть</button></form></dialog>
+</body>
+</html>
