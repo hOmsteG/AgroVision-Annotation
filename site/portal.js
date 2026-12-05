@@ -50,6 +50,27 @@ function button(label, action, primary = false) {
   return value;
 }
 
+function showNav() {
+  const annotate = user.role === 'annotator';
+  const needsTraining = annotate && !user.trained;
+  const nav = $('nav');
+  nav.querySelector('[data-tab=accounts]').hidden = user.role !== 'admin';
+  nav.querySelector('[data-tab=training]').hidden = !needsTraining;
+  nav.querySelector('[data-tab=work]').hidden = !annotate || needsTraining;
+  nav.querySelector('[data-tab=quick]').disabled = needsTraining;
+  $('notificationsButton').hidden = Boolean(user.change_password);
+}
+
+function markTab(page) {
+  tab = page;
+  for (const item of $('nav').querySelectorAll('button')) {
+    if (item.dataset.tab === page) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
+  if (page === 'notifications') $('notificationsButton').setAttribute('aria-current', 'page');
+  else $('notificationsButton').removeAttribute('aria-current');
+}
+
 function setUser(account) {
   user = account;
   $('loginPage').hidden = Boolean(user);
@@ -59,24 +80,22 @@ function setUser(account) {
   if (!user) return;
   $('profileName').textContent = user.name;
   $('profileRole').textContent = roleNames[user.role];
-  $('nav').querySelector('[data-tab=accounts]').hidden = user.role !== 'admin';
-  $('nav').querySelector('[data-tab=training]').hidden = user.role !== 'annotator';
-  $('nav').querySelector('[data-tab=quick]').disabled = user.role === 'annotator' && !user.trained;
+  showNav();
   if (!user.change_password) void go(user.role === 'annotator' && !user.trained ? 'training' : 'groups');
 }
 
 async function updateNotices() {
   if (!token || !user || user.change_password) return;
   const observer = token;
-  const result = await send('/api/notifications');
+  const { items: result, unread: count } = await send('/api/notifications?summary=1');
   if (token !== observer) return;
   const incoming = notices[0]?.id !== result[0]?.id;
   notices = result;
-  const count = notices.filter(item => !item.seen).length;
   $('unread').textContent = count;
   $('unread').hidden = !count;
+  $('notificationsButton').setAttribute('aria-label', count ? `Уведомления. Непрочитанных ${count}` : 'Уведомления');
   if (tab === 'notifications') showNotifications();
-  if (incoming && tab === 'groups' && !editor) {
+  if (incoming && ['groups', 'work'].includes(tab) && !editor) {
     const context = navigation;
     const groups = await send('/api/groups');
     if (context === navigation && !editor) showGroups(groups);
@@ -104,13 +123,19 @@ function tile(title, description, actions) {
 
 function showGroups(groups) {
   const annotate = user.role === 'annotator';
-  pane(annotate ? 'Группы снимков' : 'Очередь проверки', annotate ? 'Можно взять одну группу. Следующая станет доступна после приёмки.' : 'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.');
+  const work = annotate && tab === 'work';
+  const title = work ? 'В работе' : annotate ? 'Группы снимков' : 'Очередь проверки';
+  const description = work ? '' : annotate ? 'Можно взять одну группу. Следующая станет доступна после приёмки.' : 'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.';
+  pane(title, description);
   if (annotate && !user.trained) {
     $('main').append(tile('Сначала пройди обучение', 'После итогового задания откроется очередь групп.', [button('К обучению', () => go('training'), true)]));
     return;
   }
   const current = annotate && groups.find(item => item.status !== 'available');
-  if (annotate && !current && groups.length) {
+  if (annotate && !work && current) {
+    $('main').append(tile('Есть текущая группа', `${current.name} · ${stateNames[current.status]}`, [button('Перейти в «В работе»', () => go('work'))]));
+  }
+  if (annotate && !work && !current && groups.length) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json,application/json';
@@ -130,19 +155,22 @@ function showGroups(groups) {
     $('main').append(button('Продолжить из JSON', () => input.click()), input);
   }
   const rows = node('div', '', 'table');
-  for (const group of groups) {
-    if (current && group.id !== current.id) continue;
+  const listed = annotate ? (work ? groups.filter(item => item.status !== 'available') :
+    groups.filter(item => item.status === 'available').sort((first, second) => Number(second.practice) - Number(first.practice))) : groups;
+  for (const group of listed) {
     const status = node('span', stateNames[group.status], 'tag ' + group.status);
     const actions = [status];
-    if (group.status === 'accepted') {
+    if (group.status === 'accepted' && !group.practice) {
       actions.push(button('Выгрузить JSON', async () => download(await send('/api/exports/' + group.id, 'GET', undefined, true), 'agrovision_review_' + group.id + '.json')));
-    } else if (group.status !== 'submitted' || !annotate) {
+    } else if (group.status !== 'accepted' && (group.status !== 'submitted' || !annotate)) {
       if (group.status === 'available') {
-        actions.push(button('Взять группу', async () => {
+        const claim = button('Взять группу', async () => {
           if (!confirm(`Взять «${group.name}»?`)) return;
           await send('/api/groups/' + group.id + '/claim', 'POST');
           await openEditor(group.id);
-        }, true));
+        }, true);
+        claim.disabled = Boolean(current);
+        actions.push(claim);
       } else if (group.status === 'submitted' || annotate) {
         actions.push(button(group.status === 'submitted' ? 'Проверить' : 'Открыть', () => openEditor(group.id), true));
       }
@@ -157,7 +185,10 @@ function showGroups(groups) {
     const message = group.note || [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
     rows.append(tile(group.name, message, actions));
   }
-  if (!rows.children.length) rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
+  if (!rows.children.length) {
+    if (work) rows.append(tile('Нет групп в работе', 'Выбери свободную группу во вкладке «Группы».', [button('К группам', () => go('groups'))]));
+    else rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
+  }
   $('main').append(rows);
 }
 
@@ -173,18 +204,22 @@ function download(file, name) {
 
 function envelope(mainTitle, framePath, actions) {
   $('main').classList.add('tool');
-  const toolbar = node('div', '', 'tool-bar');
-  toolbar.append(node('h1', mainTitle), ...actions);
   const frame = document.createElement('iframe');
   frame.title = mainTitle;
   frame.src = framePath;
-  $('main').replaceChildren(toolbar, frame);
+  if (actions) {
+    const toolbar = node('div', '', 'tool-bar');
+    toolbar.append(node('h1', mainTitle), ...actions);
+    $('main').replaceChildren(toolbar, frame);
+  } else $('main').replaceChildren(frame);
   return frame;
 }
 
 async function openEditor(id) {
   const info = await send('/api/groups/' + id);
   if (!info.writable) { await go('groups'); return; }
+  const returnTab = info.review ? 'groups' : 'work';
+  markTab(returnTab);
   const status = node('small', 'Открытие снимков…');
   let pending = null, timer, saving, ending = false;
   const project = { catalog: info.catalog, annotations: info.annotations, review: info.review,
@@ -233,7 +268,7 @@ async function openEditor(id) {
       await send('/api/groups/' + id + (verdict ? '/review' : '/submit'), 'PUT',
         { revision: info.revision, annotations, verdict, note: reviewNote.value });
       editor = null;
-      await go('groups');
+      await go(returnTab);
       notice(verdict ? `Группа ${stateNames[verdict].toLowerCase()}.` : 'Группа отправлена на проверку.');
     } finally {
       ending = false;
@@ -241,7 +276,7 @@ async function openEditor(id) {
       actions.forEach(item => { item.disabled = false; });
     }
   }
-  const actions = [status, button('К списку', () => go('groups'))];
+  const actions = [status, button('К списку', () => go(returnTab))];
   const reviewNote = document.createElement('textarea');
   reviewNote.maxLength = 1000;
   reviewNote.placeholder = 'Общее замечание к группе';
@@ -263,7 +298,7 @@ function showTraining() {
       const snapshot = frame.contentWindow.portalTrainingSnapshot?.();
       if (!snapshot) throw new Error('Дождись открытия уроков.');
       user = await send('/api/training', 'POST', snapshot);
-      $('nav').querySelector('[data-tab=quick]').disabled = false;
+      showNav();
       await go('groups');
       notice('Обучение зачтено. Можно брать группу.');
     }, true),
@@ -292,7 +327,7 @@ async function showQuick(context) {
       void queue.catch(() => {});
     },
   };
-  const frame = envelope('Быстрые вопросы', 'quick/index.html', [node('span', 'БЕТА · НЕ ОПЛАЧИВАЕТСЯ', 'beta')]);
+  const frame = envelope('Быстрые вопросы', 'quick/index.html');
   editor = { async leave() { await queue.catch(() => {}); await flush(message => notice(message)); },
     changed: () => Boolean(unsaved.size || frame.contentWindow?.annotationHasPendingWork?.()) };
 }
@@ -369,18 +404,15 @@ async function go(page) {
     if (editor) await editor.leave();
     editor = null;
     window.agroEditor = window.agroQuick = null;
-    tab = page;
     const context = ++navigation;
-    for (const item of $('nav').querySelectorAll('button')) {
-      if (item.dataset.tab === page) item.setAttribute('aria-current', 'page');
-      else item.removeAttribute('aria-current');
-    }
+    markTab(page);
     notice('');
     if (page === 'training') showTraining();
     if (page === 'quick') { pane('Быстрые вопросы', 'Открываем банк вопросов…'); await showQuick(context); }
-    if (page === 'groups' || page === 'accounts') {
-      const data = await send('/api/' + page);
-      if (navigation === context) (page === 'groups' ? showGroups : showAccounts)(data);
+    if (['groups', 'work', 'accounts'].includes(page)) {
+      const accounts = page === 'accounts';
+      const data = await send(accounts ? '/api/accounts' : '/api/groups');
+      if (navigation === context) (accounts ? showAccounts : showGroups)(data);
     }
     await updateNotices();
   } catch (error) { notice(error.message, true); }
@@ -419,6 +451,8 @@ $('logout').onclick = async () => {
     ++navigation;
     token = '';
     notices = [];
+    $('unread').hidden = true;
+    $('notificationsButton').setAttribute('aria-label', 'Уведомления');
     editor = window.agroEditor = window.agroQuick = null;
     $('main').replaceChildren();
     setUser(null);
@@ -426,6 +460,7 @@ $('logout').onclick = async () => {
 };
 
 $('nav').onclick = event => { if (event.target.closest('button')) void go(event.target.closest('button').dataset.tab); };
+$('notificationsButton').onclick = () => go('notifications');
 $('secretDialog').addEventListener('close', () => { $('oneTimePassword').textContent = ''; });
 window.addEventListener('beforeunload', event => { if (editor?.changed()) { event.preventDefault(); event.returnValue = ''; } });
 setInterval(() => void updateNotices().catch(() => {}), 25000);

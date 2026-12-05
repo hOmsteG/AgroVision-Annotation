@@ -79,6 +79,10 @@ function gradeLesson(course, lesson, entry, roundTrip) {
 function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse,
   database = path.join(runtime, 'portal.db'), trustCloudflare = false }) {
   const catalog = suppliedCatalog ?? JSON.parse(fs.readFileSync(path.join(runtime, 'catalog.json'), 'utf8'));
+  const practiceFile = path.join(runtime, 'practice-groups.json');
+  if (!suppliedCatalog && fs.existsSync(practiceFile)) {
+    catalog.groups.push(...JSON.parse(fs.readFileSync(practiceFile, 'utf8')));
+  }
   const course = suppliedCourse ?? JSON.parse(fs.readFileSync(path.join(runtime, 'course.json'), 'utf8'));
   const groupMeta = new Map(catalog.groups.map(item => [item.id, item]));
   const quickByScene = new Map(Object.entries(catalog.quick.frames));
@@ -94,7 +98,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   const reviewOf = group => JSON.parse(group.review ?? 'null');
   function getListItem(row) {
     const { name, images } = getMeta(row.id);
-    return { id: row.id, name, status: row.status, updated: row.updated, size: images.length,
+    return { id: row.id, name, status: row.status, updated: row.updated, size: images.length, practice: Boolean(row.practice),
       range: `${images[0].id}–${images.at(-1).id}`, owner: row.owner_name, note: row.note };
   }
 
@@ -174,8 +178,13 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       return json(response, store.session(token));
     }
     if (section === 'notifications') {
-      if (method === 'GET') return json(response, db.prepare('SELECT id,kind,group_id,created,seen FROM notifications WHERE receiver=? ORDER BY id DESC LIMIT 60').all(user.id)
-        .map(item => ({ ...item, group: getMeta(item.group_id).name })));
+      if (method === 'GET') {
+        const items = db.prepare('SELECT id,kind,group_id,created,seen FROM notifications WHERE receiver=? ORDER BY id DESC LIMIT 60').all(user.id)
+          .map(item => ({ ...item, group: getMeta(item.group_id).name }));
+        if (url.searchParams.get('summary') !== '1') return json(response, items);
+        const { unread } = db.prepare('SELECT count(*) AS unread FROM notifications WHERE receiver=? AND seen=0').get(user.id);
+        return json(response, { items, unread });
+      }
       if (method === 'POST') {
         db.prepare('UPDATE notifications SET seen=1 WHERE receiver=?').run(user.id);
         return json(response, {});
@@ -252,6 +261,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     if (section === 'exports' && canReview(user) && method === 'GET') {
       const row = store.group(id);
       if (!row || row.status !== 'accepted') throw new Problem(404, 'Группа ещё не принята.');
+      if (row.practice) throw new Problem(404, 'Учебная группа не входит в рабочую выгрузку.');
       response.setHeader('Content-Disposition', `attachment; filename="agrovision_review_${row.id}.json"`);
       return json(response, reviewOf(row));
     }

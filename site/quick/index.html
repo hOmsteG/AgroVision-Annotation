@@ -37,12 +37,13 @@
     button:disabled { opacity: .43; cursor: default; }
     .nav { display: flex; justify-content: space-between; gap: 6px; }
     #status { min-height: 1.4em; color: #d3e0f8; }
+    .quick-label { display: inline-block; margin-bottom: 2px; padding: 2px 5px; border-radius: 4px; background: #804315; color: #fff0dc; font-size: 12px; font-weight: 750; line-height: 1.15; }
     .credit { margin-top: 14px; font-size: 13px; }
     @media(max-width: 720px) { main { grid-template-columns: 1fr; } body { padding: 12px; } }
   </style>
 </head>
-<body data-role="quick"><p style="background:#8b4817;color:white;padding:12px;font-weight:800">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</p>
-  <header><h1>Быстрые вопросы</h1><p><span id="batchName">Набор 05</span> · <span id="progress"></span></p></header>
+<body data-role="quick">
+  <header><div><span class="quick-label">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span><h1>Быстрые вопросы</h1></div><p><span id="batchName">Набор 05</span> · <span id="progress"></span></p></header>
   <main>
     <section aria-label="Снимок с отмеченным участком">
       <div class="scene"><img id="scene" alt="Спутниковый снимок"><span id="target" aria-hidden="true"></span></div>

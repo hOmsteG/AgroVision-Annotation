@@ -46,8 +46,11 @@ function openStore(path, catalog) {
       user_id INTEGER REFERENCES users, question TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(user_id, question)
     );
   `);
-  const insert = db.prepare('INSERT OR IGNORE INTO groups(id) VALUES (?)');
-  catalog.groups.forEach(group => insert.run(group.id));
+  if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'practice')) {
+    db.exec('ALTER TABLE groups ADD COLUMN practice INTEGER NOT NULL DEFAULT 0 CHECK (practice IN (0,1))');
+  }
+  const insert = db.prepare('INSERT OR IGNORE INTO groups(id,practice) VALUES (?,?)');
+  catalog.groups.forEach(group => insert.run(group.id, Number(Boolean(group.practice))));
   const publicUser = 'id, login, name, role, active, trained, change_password';
   const missingHash = '0'.repeat(32) + ':' + '0'.repeat(128);
   const getUser = id => db.prepare(`SELECT ${publicUser} FROM users WHERE id=?`).get(id);

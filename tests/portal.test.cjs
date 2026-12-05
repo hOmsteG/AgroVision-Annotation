@@ -6,7 +6,8 @@ const { createServer, annotationBundle } = require('../server/server.cjs');
 const contour = { label: 'field', clipped: false, points: [[10, 10], [190, 10], [190, 190], [10, 190]] };
 const entry = id => ({ id, reviewed: true, no_visible_fields: false, polygons: [structuredClone(contour)] });
 const meta = (id, image) => ({ id, name: `Группа ${id}`, package: 'pack', images: [{ id: image, width: 300, height: 300 }] });
-const groups = [meta('01-01', 'S001'), meta('01-02', 'S011'), meta('01-03', 'S021')];
+const practice = { ...meta('test-01', 'TEST01'), name: 'Тестовая группа', package: 'practice', practice: true };
+const groups = [meta('01-01', 'S001'), meta('01-02', 'S011'), meta('01-03', 'S021'), practice];
 const catalog = { groups, quick: { id: 'beta', frames: {}, tasks: [{ id: 'q1', scene: 'X', kind: 'cover', box: [1, 1, 10, 10] }] } };
 const course = { id: 'course', lessons: [{ id: 'T01', title: 'Поле', expected: [contour] }] };
 const password = 'test-portal-passphrase';
@@ -92,6 +93,24 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       answers: [{ ...catalog.quick.tasks[0], answer: 'field' }] };
     await call('quick', { token: worker, method: 'PUT', body: answers });
     assert.deepEqual((await call('quick', { token: worker })).answers, answers.answers);
+
+    const testGroup = (await call('groups', { token: second })).find(group => group.id === practice.id);
+    assert.equal(testGroup.status, 'available');
+    assert.equal(testGroup.practice, true);
+    const testDraft = await call('groups/test-01/claim', { token: second, method: 'POST' });
+    const testAnnotations = annotationBundle(practice, [entry('TEST01')]);
+    await call('groups/test-01/submit', { token: second, method: 'PUT', body: { revision: testDraft.revision, annotations: testAnnotations } });
+    const testReview = await call('groups/test-01', { token: supervisor });
+    testAnnotations.images[0].qa_review = { status: 'accepted', note: '' };
+    await call('groups/test-01/review', { token: supervisor, method: 'PUT', body: {
+      revision: testReview.revision, annotations: testAnnotations, verdict: 'accepted' } });
+    assert(!(await call('groups', { token: second })).some(group => group.id === practice.id));
+    await call('exports/test-01', { token: admin, status: 404 });
+    const notifications = await call('notifications?summary=1', { token: worker });
+    assert.equal(notifications.unread, 2);
+    assert.deepEqual(notifications.items.map(item => item.kind), ['accepted', 'returned']);
+    await call('notifications', { token: worker, method: 'POST' });
+    assert.equal((await call('notifications?summary=1', { token: worker })).unread, 0);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

@@ -153,7 +153,8 @@ def sync(checkout, root):
     write(quick / 'questions.js', source)
     html = (editor / 'quick/Вопросы.html').read_text(encoding='utf-8')
     html = change(html, [('  <script src="catalog.js"></script>\n', ''),
-                         ('<body data-role="quick">', '<body data-role="quick"><p style="background:#8b4817;color:white;padding:12px;font-weight:800">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</p>')])
+                         ('    .credit {', '    .quick-label { display: inline-block; margin-bottom: 2px; padding: 2px 5px; border-radius: 4px; background: #804315; color: #fff0dc; font-size: 12px; font-weight: 750; line-height: 1.15; }\n    .credit {'),
+                         ('<header><h1>Быстрые вопросы</h1>', '<header><div><span class="quick-label">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span><h1>Быстрые вопросы</h1></div>')])
     write(quick / 'index.html', html)
 
 

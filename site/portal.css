@@ -22,8 +22,17 @@ form {display:grid;gap:.85rem}
 .top {height:4.25rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:0 clamp(1rem,4vw,3rem);border-bottom:1px solid var(--edge)}
 .brand,.profile {display:flex;align-items:center;gap:.75rem}
 .brand {font-weight:700}
-.brand-icon {display:grid;place-items:center;width:2.3rem;height:2.3rem;color:var(--ink);background:var(--mint);border-radius:.5rem;font-size:1.4rem;line-height:1}
+.brand-icon {display:block;width:2.35rem;height:2.35rem;flex:none}
 .profile>div {text-align:right}
+.profile-icon {position:relative;display:grid;place-items:center;width:2.45rem;min-width:2.45rem;padding:.4rem}
+.profile-icon[aria-current="page"] {background:#2c4237;border-color:#547864}
+.bell {position:relative;width:.82rem;height:.85rem;border:1.6px solid currentColor;border-radius:50% 50% .12rem .12rem;transform:translateY(-.04rem)}
+.bell::before,.bell::after {position:absolute;left:50%;transform:translateX(-50%);content:"";background:currentColor}
+.bell::before {bottom:-.08rem;width:1.1rem;height:.1rem;border-radius:.12rem}
+.bell::after {bottom:-.29rem;width:.2rem;height:.18rem;border-radius:50%}
+.exit-door {position:relative;width:.61rem;height:.99rem;border:1.6px solid currentColor;border-right:0;border-radius:.13rem 0 0 .13rem;transform:translateX(-.31rem)}
+.exit-arrow {position:absolute;left:.30rem;top:50%;width:.93rem;height:1.6px;background:currentColor;transform:translateY(-50%)}
+.exit-arrow::after {position:absolute;right:0;top:50%;width:.37rem;height:.37rem;border-top:1.6px solid currentColor;border-right:1.6px solid currentColor;content:"";transform:translateY(-50%) rotate(45deg)}
 .entry {max-width:56rem;margin:clamp(2rem,10vh,8rem) auto 2rem;display:grid;grid-template-columns:1fr 1fr;background:var(--panel);border:1px solid var(--edge);border-radius:1rem;overflow:hidden}
 .entry.single {grid-template-columns:1fr;max-width:32rem}
 .entry-form {padding:clamp(1.4rem,4vw,3rem);min-width:0}
@@ -33,6 +42,8 @@ form {display:grid;gap:.85rem}
 #loginStatus,#changeStatus {margin:.8rem 0 0}
 #nav {display:flex;flex-wrap:wrap;gap:.45rem;padding:.7rem clamp(.8rem,4vw,3rem);background:#161f1b;border-bottom:1px solid var(--edge)}
 #nav button {background:transparent;border-color:transparent;font-size:.9rem}
+#nav .quick-nav {display:grid;justify-items:center;align-content:center;grid-template-rows:1fr auto 1fr;row-gap:.12rem;padding-block:.22rem;text-align:center}
+#nav .quick-nav .beta {align-self:end;font-size:.565rem;font-weight:650;letter-spacing:-.018em;padding:.09rem .15rem}
 #nav button[aria-current="page"] {border-color:#547864;background:#2c4237}
 #main {width:min(74rem,100%);margin:auto;padding:1.65rem clamp(.85rem,3vw,2rem)}
 #main.tool {width:100%;padding:.55rem clamp(.45rem,1.5vw,1rem)}
@@ -47,8 +58,8 @@ form {display:grid;gap:.85rem}
 .tag {border:1px solid #4d6f5e;border-radius:100px;padding:.17rem .6rem;color:var(--mint);font-size:.83rem;white-space:nowrap}
 .tag.returned {border-color:#b68a61;background:#513522;color:#ffd8aa}
 .tag.submitted {border-color:#6081a0;color:#c3dcff;background:#263c50}
-.beta {background:#804315;color:#fff0dc;font-size:.72rem;font-weight:800;padding:.18rem .35rem;border-radius:.25rem;white-space:nowrap}
-#unread {border-radius:20px;color:#182821;background:var(--mint);padding:.05rem .35rem;font-size:.75rem}
+.beta {background:#804315;color:#fff0dc;font-size:.75rem;font-weight:750;line-height:1.15;padding:.12rem .32rem;border-radius:.25rem;white-space:nowrap}
+#unread {position:absolute;right:-.33rem;bottom:-.26rem;min-width:1.15rem;height:1.15rem;display:grid;place-items:center;padding:0 .23rem;border-radius:1rem;border:1px solid #121a17;background:#d73d49;color:white;font-size:.7rem;font-weight:750;line-height:1}
 .feedback {position:fixed;z-index:2;bottom:1rem;right:1rem;max-width:min(32rem,90vw);padding:.7rem 1rem;border:1px solid #698674;background:#22382e;border-radius:.55rem;box-shadow:0 8px 24px #0008}
 .feedback.error {border-color:#bc826f;background:#402a26}
 .new-account {padding:1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.65rem}

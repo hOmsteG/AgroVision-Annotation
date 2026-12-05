@@ -5,14 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>AgroVision · Разметка</title>
+  <link rel="icon" href="agrovision.png" type="image/png">
   <link rel="stylesheet" href="portal.css">
   <script defer src="api-config.js"></script>
   <script defer src="portal.js"></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="brand-icon" aria-hidden="true">A</span><div>AgroVision <small>Разметка снимков</small></div></div>
-    <div id="profile" class="profile" hidden><div><strong id="profileName"></strong><small id="profileRole"></small></div><button id="logout" class="light">Выйти</button></div>
+    <div class="brand"><img class="brand-icon" src="agrovision.png" alt="" width="38" height="38"><div>AgroVision <small>Обучение нейросети</small></div></div>
+    <div id="profile" class="profile" hidden>
+      <div><strong id="profileName"></strong><small id="profileRole"></small></div>
+      <button id="notificationsButton" class="profile-icon light" type="button" aria-label="Уведомления" title="Уведомления"><span class="bell" aria-hidden="true"></span><span id="unread" aria-hidden="true" hidden></span></button>
+      <button id="logout" class="profile-icon light" type="button" aria-label="Выйти" title="Выйти"><span class="exit-door" aria-hidden="true"><span class="exit-arrow"></span></span></button>
+    </div>
   </header>
   <div id="loginPage" class="entry">
     <section class="entry-brand" aria-hidden="true"><div class="field-texture"></div><div>AgroVision</div></section>
@@ -34,9 +39,9 @@
   </div>
   <div id="workspace" hidden>
     <nav id="nav" aria-label="Разделы сайта">
-      <button data-tab="groups">Группы</button><button data-tab="training">Обучение</button>
-      <button data-tab="quick">Быстрые вопросы <span class="beta">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span></button>
-      <button data-tab="notifications">Уведомления <span id="unread" hidden></span></button><button data-tab="accounts">Аккаунты</button>
+      <button data-tab="groups">Группы</button><button data-tab="work">В работе</button><button data-tab="training">Обучение</button>
+      <button data-tab="quick" class="quick-nav"><span class="beta">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span><span>Быстрые вопросы</span></button>
+      <button data-tab="accounts">Аккаунты</button>
     </nav>
     <main id="main"></main>
     <p id="status" class="feedback" role="status" hidden></p>

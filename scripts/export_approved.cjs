@@ -10,7 +10,8 @@ if (!destination) {
 const database = path.join(process.env.AGRO_RUNTIME || 'runtime', 'portal.db');
 const db = new DatabaseSync(database, { readOnly: true });
 try {
-  const rows = db.prepare("SELECT id, review FROM groups WHERE status='accepted' ORDER BY id").all();
+  const hasPractice = db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'practice');
+  const rows = db.prepare(`SELECT id, review FROM groups WHERE status='accepted'${hasPractice ? ' AND practice=0' : ''} ORDER BY id`).all();
   fs.mkdirSync(destination, { recursive: true });
   let added = 0;
   for (const row of rows) {
