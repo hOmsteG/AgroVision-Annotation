@@ -78,4 +78,20 @@ button.danger {border-color:#a86260;color:#ffc8c6}
 dialog {background:var(--panel);color:inherit;border:1px solid var(--edge);border-radius:.65rem;max-width:28rem}
 dialog::backdrop {background:#000b}
 output {font-family:monospace;overflow-wrap:anywhere;background:#101813;border-radius:.35rem;padding:.5rem}
+.payout-balances {display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
+.payout-balances>div {flex:1 0 8rem;padding:.65rem .85rem;background:var(--panel);border:1px solid var(--edge);border-radius:.55rem}
+.payout-balances strong {font-size:1.1rem;font-variant-numeric:tabular-nums}
+.payout-columns {display:grid;grid-template-columns:minmax(16rem,1fr) minmax(0,1.1fr);align-items:start;gap:1rem}
+.payout-request h2,.payout-history h2 {margin-bottom:.8rem}
+.payout-request label[for=payoutDestination] {margin-bottom:-.55rem}
+.payout-total {display:flex;align-items:center;justify-content:space-between;gap:1rem;color:#d2f0dc}
+.payout-total output {font:700 1.15rem system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.payout-details {display:grid;grid-template-columns:auto 1fr;gap:.4rem .8rem;margin:0}
+.payout-details dt {color:var(--muted)}
+.payout-details dd {margin:0;overflow-wrap:anywhere}
+.payout-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.5rem}
+.tag.payout-paid {color:#c1e7ad}
+.tag.payout-processing {color:#f1d39c}
+.tag.payout-rejected {color:#ffc1b9}
+@media(max-width:760px) {.payout-columns {grid-template-columns:1fr}}
 @media(max-width:650px) {.entry {grid-template-columns:1fr;margin:1rem}.entry-brand {display:none}.tile {align-items:flex-start;gap:.55rem}.profile small {display:none}}

@@ -61,6 +61,9 @@ function showNav() {
   const needsTraining = annotate && !user.trained;
   const nav = $('nav');
   nav.querySelector('[data-tab=accounts]').hidden = user.role !== 'admin';
+  const payoutsTab = nav.querySelector('[data-tab=payouts]');
+  payoutsTab.hidden = !annotate && user.role !== 'admin';
+  payoutsTab.textContent = annotate ? 'Вывод средств' : 'Выплаты';
   nav.querySelector('[data-tab=training]').hidden = !needsTraining;
   nav.querySelector('[data-tab=work]').hidden = !annotate || needsTraining;
   const quick = nav.querySelector('[data-tab=quick]');
@@ -85,7 +88,10 @@ function setUser(account) {
   $('changePage').hidden = !user?.change_password;
   $('workspace').hidden = !user || Boolean(user.change_password);
   $('profile').hidden = !user;
-  if (!user) return;
+  if (!user) {
+    if ($('payoutDialog').open) $('payoutDialog').close();
+    return;
+  }
   $('profileName').textContent = user.name;
   $('profileRole').textContent = roleNames[user.role];
   showBalance(user.balance);
@@ -602,6 +608,10 @@ async function go(page) {
     notice('');
     if (page === 'training') showTraining();
     if (page === 'quick') { pane('Быстрые вопросы', 'Открываем банк вопросов…'); await showQuick(context); }
+    if (page === 'payouts') {
+      const data = await send('/api/payouts');
+      if (navigation === context) showPayouts(data, user.role === 'admin');
+    }
     if (['groups', 'work', 'accounts'].includes(page)) {
       const accounts = page === 'accounts';
       const data = await send(accounts ? '/api/accounts' : '/api/groups');

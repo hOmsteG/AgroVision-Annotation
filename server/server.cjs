@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { isIP } = require('node:net');
 const path = require('node:path');
 const { openStore, Problem, MAX_ACTIVE_GROUPS } = require('./store.cjs');
+const { createPayouts, maxReceiptBytes } = require('./payouts.cjs');
 const { readAnnotations, frameSize } = require('../site/editor/annotation.js');
 const { coverage, interiorsOverlap } = require('../site/editor/geometry.js');
 const grade = require('./grade.cjs');
@@ -134,7 +135,7 @@ function updateFeedback(group, previous, draft, edits) {
 }
 
 function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse,
-  database = path.join(runtime, 'portal.db'), trustCloudflare = false }) {
+  database = path.join(runtime, 'portal.db'), trustCloudflare = false, payoutKey }) {
   const catalog = suppliedCatalog ?? JSON.parse(fs.readFileSync(path.join(runtime, 'catalog.json'), 'utf8'));
   const practiceFile = path.join(runtime, 'practice-groups.json');
   if (!suppliedCatalog && fs.existsSync(practiceFile)) {
@@ -144,6 +145,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   const groupMeta = new Map(catalog.groups.map(item => [item.id, item]));
   const quickByScene = new Map(Object.entries(catalog.quick.frames));
   const store = openStore(database, catalog);
+  const payouts = createPayouts(store, runtime, payoutKey);
   const { db } = store;
   const attempts = new Map();
   const canReview = user => user.role === 'admin' || user.role === 'reviewer';
@@ -229,6 +231,32 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     if (user.change_password) throw new Problem(403, 'Сначала смени временный пароль.');
 
+    if (section === 'payouts' && ['annotator', 'admin'].includes(user.role)) {
+      if (!id && method === 'GET') return json(response, payouts.list(user));
+      if (!id && method === 'POST' && user.role === 'annotator') {
+        const payload = await body(request, 4096);
+        const current = store.session(token);
+        if (current?.role !== 'annotator' || current.change_password) throw new Problem(403, 'Сессия разметчика изменилась.');
+        return json(response, payouts.create(current, payload), 201);
+      }
+      if (/^[1-9]\d{0,14}$/.test(id)) {
+        const payoutId = Number(id);
+        if (method === 'GET' && action === 'receipt') {
+          const { file, type, extension } = payouts.receipt(user, payoutId);
+          response.setHeader('Content-Disposition', `attachment; filename="agrovision-receipt-${payoutId}.${extension}"`);
+          response.writeHead(200, { 'Content-Type': type, 'Content-Length': file.length });
+          return response.end(file);
+        }
+        if (method === 'GET' && !action && user.role === 'admin') return json(response, payouts.details(user, payoutId));
+        if (method === 'PATCH' && !action && user.role === 'admin') {
+          const payload = await body(request, Math.ceil(maxReceiptBytes / 3) * 4 + 4096);
+          const current = store.session(token);
+          if (current?.role !== 'admin' || current.change_password) throw new Problem(403, 'Сессия администратора изменилась.');
+          return json(response, payouts.process(current, payoutId, payload));
+        }
+      }
+      throw new Problem(403, 'Действие с заявкой недоступно.');
+    }
     if (section === 'accounts' && user.role === 'admin') {
       if (method === 'GET') {
         const accounts = db.prepare('SELECT id,login,name,role,active,trained FROM users WHERE deleted_at IS NULL ORDER BY id').all();

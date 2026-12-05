@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="portal.css">
   <script defer src="api-config.js"></script>
   <script defer src="work-timer.js"></script>
+  <script defer src="payouts.js"></script>
   <script defer src="portal.js"></script>
 </head>
 <body>
@@ -43,6 +44,7 @@
     <nav id="nav" aria-label="Разделы сайта">
       <button data-tab="groups">Группы</button><button data-tab="work">В работе</button><button data-tab="training">Обучение</button>
       <button data-tab="quick" class="quick-nav"><span class="beta">БЕТА · НЕ ОПЛАЧИВАЕТСЯ</span><span>Быстрые вопросы</span></button>
+      <button data-tab="payouts" hidden>Вывод средств</button>
       <button data-tab="accounts">Аккаунты</button>
     </nav>
     <main id="main"></main>
@@ -73,6 +75,42 @@
       <input id="confirmActionInput" name="confirmation" autocomplete="off" spellcheck="false" maxlength="120" required>
       <p class="error" id="confirmActionStatus" role="alert" hidden></p>
       <div class="actions"><button type="button" id="cancelAction">Отмена</button><button class="danger" type="submit"></button></div>
+    </form>
+  </dialog>
+  <template id="payoutRequestTemplate">
+    <section class="new-account payout-request">
+      <h2>Новая заявка</h2>
+      <form id="payoutRequestForm" autocomplete="off">
+        <label>Способ перевода<select name="method"><option value="sbp">По телефону (СБП)</option><option value="card">На банковскую карту</option></select></label>
+        <label for="payoutDestination" id="payoutDestinationLabel">Номер телефона</label>
+        <input id="payoutDestination" name="destination" type="tel" inputmode="tel" maxlength="32" placeholder="+7 900 000-00-00" required>
+        <label id="payoutBank">Банк получателя <small>Если нужен конкретный банк</small><input name="bank" maxlength="100"></label>
+        <label>ФИО получателя<input name="recipient" maxlength="120" required></label>
+        <label>Количество семян<input name="amount" type="number" step="1" required></label>
+        <div class="payout-total"><span>Вы получите</span><output id="payoutRubles" aria-live="polite">0 ₽</output></div>
+        <p id="payoutRequestError" class="error" role="alert" hidden></p>
+        <button class="primary">Отправить заявку</button>
+      </form>
+    </section>
+  </template>
+  <dialog id="payoutDialog" aria-labelledby="payoutDialogTitle">
+    <form id="payoutActionForm">
+      <h2 id="payoutDialogTitle"></h2>
+      <dl id="payoutPaymentDetails" class="payout-details"></dl>
+      <label id="payoutReceiptLabel">Чек об оплате <small id="payoutReceiptHint"></small>
+        <input type="file" name="receipt" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg">
+      </label>
+      <label id="payoutReasonLabel">Причина отклонения <small>По желанию. Её увидит разметчик</small>
+        <textarea name="reason" maxlength="500" rows="2"></textarea>
+      </label>
+      <p id="payoutActionError" class="error" role="alert" hidden></p>
+      <div class="actions payout-actions">
+        <button type="button" id="closePayoutDialog">Закрыть</button>
+        <button type="submit" value="release">Вернуть в очередь</button>
+        <button type="submit" value="rejected" class="danger">Отклонить</button>
+        <button type="submit" value="paid" class="primary">Отметить выплаченной</button>
+        <button type="submit" value="attach" class="primary" hidden>Прикрепить чек</button>
+      </div>
     </form>
   </dialog>
 </body>

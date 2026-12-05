@@ -56,6 +56,20 @@ function openStore(path, catalog) {
     );
     CREATE INDEX IF NOT EXISTS balance_by_owner ON balance_entries(owner);
     CREATE UNIQUE INDEX IF NOT EXISTS one_scene_reward ON balance_entries(owner,group_id,scene_id) WHERE kind='reward';
+    CREATE TABLE IF NOT EXISTS payout_requests (
+      id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users, amount INTEGER NOT NULL CHECK(amount > 0),
+      method TEXT NOT NULL CHECK(method IN ('sbp','card')), last_digits TEXT NOT NULL, details BLOB,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','paid','rejected')),
+      processor INTEGER REFERENCES users, ledger_entry INTEGER UNIQUE REFERENCES balance_entries, reason TEXT NOT NULL DEFAULT '',
+      receipt BLOB, receipt_type TEXT, request_key TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
+      UNIQUE(owner, request_key)
+    );
+    CREATE INDEX IF NOT EXISTS payout_by_owner_and_status ON payout_requests(owner,status);
+    CREATE TRIGGER IF NOT EXISTS protect_pending_payouts BEFORE INSERT ON balance_entries
+    WHEN NEW.delta < 0 AND NEW.kind <> 'payout' AND
+      (SELECT coalesce(sum(delta),0) FROM balance_entries WHERE owner=NEW.owner) + NEW.delta <
+      (SELECT coalesce(sum(amount),0) FROM payout_requests WHERE owner=NEW.owner AND status IN ('pending','processing'))
+    BEGIN SELECT RAISE(ABORT, 'Reserved payout balance'); END;
   `);
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'practice')) {
     db.exec('ALTER TABLE groups ADD COLUMN practice INTEGER NOT NULL DEFAULT 0 CHECK (practice IN (0,1))');
@@ -84,6 +98,7 @@ function openStore(path, catalog) {
   const publicUser = 'id, login, name, role, active, trained, change_password';
   const missingHash = '0'.repeat(32) + ':' + '0'.repeat(128);
   const balance = owner => db.prepare('SELECT coalesce(sum(delta), 0) AS value FROM balance_entries WHERE owner=?').get(owner).value;
+  const reservedBalance = owner => db.prepare("SELECT coalesce(sum(amount), 0) AS value FROM payout_requests WHERE owner=? AND status IN ('pending','processing')").get(owner).value;
   const getUser = id => {
     const user = db.prepare(`SELECT ${publicUser} FROM users WHERE id=? AND deleted_at IS NULL`).get(id);
     if (user?.role === 'annotator') user.balance = balance(id);
@@ -150,12 +165,19 @@ function openStore(path, catalog) {
       throw new Problem(409, 'Сначала заверши или освободи активную группу этого пользователя.');
     }
     return transaction(() => {
+      if ((role !== current.role && reservedBalance(id)) || ((!active || role !== 'admin') && processingPayout(id))) {
+        throw new Problem(409, 'Сначала заверши обработку активных заявок на вывод.');
+      }
       db.prepare('UPDATE users SET name=?, role=?, active=? WHERE id=?').run(name.trim(), role, Number(active), id);
       if (!active || role !== current.role) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
       const temporary = reset ? randomBytes(18).toString('base64url') : null;
       if (temporary) replacePassword(id, temporary, true);
       return { user: getUser(id), temporary };
     });
+  }
+
+  function processingPayout(id) {
+    return db.prepare("SELECT 1 FROM payout_requests WHERE processor=? AND status='processing' LIMIT 1").get(id);
   }
 
   function deleteAccount(actor, id, login) {
@@ -167,6 +189,7 @@ function openStore(path, catalog) {
       if (db.prepare("SELECT 1 FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(id)) {
         throw new Problem(409, 'Сначала заверши проверку или освободи активные группы этого разметчика.');
       }
+      if (reservedBalance(id) || processingPayout(id)) throw new Problem(409, 'Сначала заверши обработку активных заявок на вывод.');
       db.prepare('UPDATE users SET login=?, active=0, password=?, deleted_at=? WHERE id=?').run(`deleted/${id}`, missingHash, Date.now(), id);
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     });
@@ -181,6 +204,7 @@ function openStore(path, catalog) {
       const current = balance(id);
       const next = operation === 'set' ? amount : current + (operation === 'add' ? amount : -amount);
       if (next < 0) throw new Problem(400, 'На балансе недостаточно семян.');
+      if (next < reservedBalance(id)) throw new Problem(409, 'Часть семян зарезервирована для выплат.');
       if (next > 1_000_000_000) throw new Problem(400, 'Баланс превышает допустимый максимум.');
       if (current !== next) db.prepare('INSERT INTO balance_entries(owner,delta,kind,actor,created) VALUES(?,?,?,?,?)')
         .run(id, next - current, operation, actor.id, Date.now());
@@ -289,7 +313,7 @@ function openStore(path, catalog) {
     });
   }
 
-  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, balance, changeBalance,
+  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, balance, reservedBalance, changeBalance,
     claim, writeGroup, startRework, writeFeedback, release, receivePastWork, transaction, hashToken };
 }
 
