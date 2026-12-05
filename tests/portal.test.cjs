@@ -7,7 +7,9 @@ const contour = { label: 'field', clipped: false, points: [[10, 10], [190, 10], 
 const entry = id => ({ id, reviewed: true, no_visible_fields: false, polygons: [structuredClone(contour)] });
 const meta = (id, image) => ({ id, name: `Группа ${id}`, package: 'pack', images: [{ id: image, width: 300, height: 300 }] });
 const practice = { ...meta('test-01', 'TEST01'), name: 'Тестовая группа', package: 'practice', practice: true };
-const groups = [meta('01-01', 'S001'), meta('01-02', 'S011'), meta('01-03', 'S021'), practice];
+const workGroup = meta('01-02', 'S011');
+workGroup.images.push({ id: 'S012', width: 300, height: 300 });
+const groups = [meta('01-01', 'S001'), workGroup, meta('01-03', 'S021'), meta('01-04', 'S031'), practice];
 const catalog = { groups, quick: { id: 'beta', frames: {}, tasks: [{ id: 'q1', scene: 'X', kind: 'cover', box: [1, 1, 10, 10] }] } };
 const course = { id: 'course', lessons: [{ id: 'T01', title: 'Поле', expected: [contour] }] };
 const password = 'test-portal-passphrase';
@@ -89,6 +91,11 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const uploaded = await call('groups/import', { token: worker, method: 'POST', body: annotationBundle(groups[1], [entry('S011')]) });
     assert.equal(uploaded.id, '01-02');
     assert.equal((await call('groups/01-02', { token: worker })).annotations.images[0].id, 'S011');
+    const newFrame = annotationBundle(groups[1], [entry('S012')]);
+    await call('groups/import?group=01-03', { token: worker, method: 'POST', body: newFrame, status: 400 });
+    await call('groups/import?group=01-02', { token: second, method: 'POST', body: newFrame, status: 409 });
+    await call('groups/import?group=01-02', { token: worker, method: 'POST', body: newFrame });
+    assert.deepEqual((await call('groups/01-02', { token: worker })).annotations.images.map(item => item.id), ['S011', 'S012']);
     const answers = { schema: 'agrovision-quick-labels-v1', package_id: catalog.quick.id, pack: 5,
       answers: [{ ...catalog.quick.tasks[0], answer: 'field' }] };
     await call('quick', { token: worker, method: 'PUT', body: answers });
@@ -111,6 +118,30 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.deepEqual(notifications.items.map(item => item.kind), ['accepted', 'returned']);
     await call('notifications', { token: worker, method: 'POST' });
     assert.equal((await call('notifications?summary=1', { token: worker })).unread, 0);
+
+    await add(admin, 'offline', 'annotator');
+    await call('groups/01-03/claim', { token: second, method: 'POST' });
+    const previousWork = [
+      { id: '01-04', login: 'offline', annotations: annotationBundle(groups[3], [entry('S031')]) },
+      { id: '01-03', login: 'offline', annotations: annotationBundle(groups[2], [
+        { id: 'S021', reviewed: false, no_visible_fields: false, polygons: [] }
+      ]) },
+    ];
+    assert.throws(() => store.receivePastWork('admin', previousWork), { status: 409 });
+    assert.equal(store.group('01-04').status, 'available');
+    previousWork[1].emptyReservation = 'second';
+    store.receivePastWork('admin', previousWork);
+    assert(!(await call('groups', { token: second })).some(group => ['01-03', '01-04'].includes(group.id)));
+    for (const id of ['01-03', '01-04']) {
+      const item = (await call('groups', { token: supervisor })).find(group => group.id === id);
+      assert.equal(item.status, 'submitted');
+      assert.equal(item.owner, 'offline');
+    }
+    const incomplete = await call('groups/01-03', { token: supervisor });
+    assert.equal(incomplete.annotations.images[0].reviewed, false);
+    await call('groups/01-03/review', { token: supervisor, method: 'PUT', body: {
+      revision: incomplete.revision, annotations: incomplete.annotations, verdict: 'accepted' }, status: 400 });
+    assert.deepEqual((await call('notifications', { token: supervisor })).slice(0, 2).map(item => item.group_id), ['01-03', '01-04']);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

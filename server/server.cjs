@@ -68,6 +68,22 @@ function normalize(group, bundle, review, requireReady = false) {
   } catch (error) { throw new Problem(400, error.message); }
 }
 
+function prepareImport(groups, file) {
+  if (!Array.isArray(file?.images) || !file.images.length || file.workflow === 'model_draft') {
+    throw new Problem(400, 'Выбери JSON с сохранённой разметкой одной группы.');
+  }
+  const group = groups.find(item => (item.package === file.package_id || item.legacy && item.legacy === file.package_id) &&
+    file.images.every(frame => item.images.some(scene => scene.id === frame?.id)));
+  if (!group) throw new Problem(400, 'Снимки из файла должны относиться к одной группе.');
+  if (group.package === file.package_id && file.review_scope !== 'full_image') {
+    throw new Problem(400, 'В файле нет подтверждения разметки всего кадра.');
+  }
+  const bundle = group.package === file.package_id ? file : {
+    ...file, package_id: group.package, images: file.images.map(item => ({ ...item, reviewed: false, no_visible_fields: false }))
+  };
+  return { group, annotations: normalize(group, bundle, false) };
+}
+
 function gradeLesson(course, lesson, entry, roundTrip) {
   let record;
   try {
@@ -202,22 +218,20 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       }
       if (id === 'import' && method === 'POST' && user.role === 'annotator' && user.trained) {
         const file = await body(request, 12 * 1024 * 1024);
-        if (!Array.isArray(file.images) || file.images.length < 1 || file.workflow === 'model_draft') {
-          throw new Problem(400, 'Выбери JSON с сохранённой разметкой одной группы.');
+        const target = url.searchParams.get('group');
+        const { group, annotations } = prepareImport(catalog.groups, file);
+        if (target && target !== group.id) throw new Problem(400, 'Этот файл относится к другой группе.');
+        const current = store.group(group.id);
+        if (current.owner === user.id && ['working', 'returned'].includes(current.status)) {
+          const images = new Map((dataOf(current)?.images ?? []).map(item => [item.id, item]));
+          for (const item of annotations.images) images.set(item.id, item);
+          const merged = annotationBundle(group, [...images.values()]);
+          store.writeGroup(current, user, { draft: JSON.stringify(merged) });
+        } else {
+          if (target) throw new Problem(409, 'Эта группа уже закрыта для правок. Обнови список.');
+          store.claim(user, group.id, JSON.stringify(annotations));
         }
-        const source = catalog.groups.find(group => (group.package === file.package_id || group.legacy && group.legacy === file.package_id) &&
-          file.images.every(item => group.images.some(scene => scene.id === item?.id)));
-        if (!source) throw new Problem(400, 'Снимки из файла должны относиться к одной доступной группе.');
-        if (source.package === file.package_id && file.review_scope !== 'full_image') {
-          throw new Problem(400, 'В файле нет подтверждения разметки всего кадра.');
-        }
-        if (source.package !== file.package_id) {
-          file.package_id = source.package;
-          for (const item of file.images) { item.reviewed = false; item.no_visible_fields = false; }
-        }
-        const annotations = normalize(source, file, false);
-        store.claim(user, source.id, JSON.stringify(annotations));
-        return json(response, { id: source.id });
+        return json(response, { id: group.id });
       }
       const meta = getMeta(id);
       if (action === 'claim' && method === 'POST' && user.role === 'annotator' && user.trained) {
@@ -344,4 +358,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createServer, annotationBundle };
+module.exports = { createServer, annotationBundle, prepareImport };
