@@ -1,5 +1,6 @@
 const http = require('node:http');
 const fs = require('node:fs');
+const { isIP } = require('node:net');
 const path = require('node:path');
 const { openStore, Problem } = require('./store.cjs');
 const { readAnnotations } = require('../site/editor/annotation.js');
@@ -75,7 +76,8 @@ function gradeLesson(course, lesson, entry, roundTrip) {
   return grade.check(lesson, record, roundTrip);
 }
 
-function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse, database = path.join(runtime, 'portal.db') }) {
+function createServer({ runtime, origins = [], catalog: suppliedCatalog, course: suppliedCourse,
+  database = path.join(runtime, 'portal.db'), trustCloudflare = false }) {
   const catalog = suppliedCatalog ?? JSON.parse(fs.readFileSync(path.join(runtime, 'catalog.json'), 'utf8'));
   const course = suppliedCourse ?? JSON.parse(fs.readFileSync(path.join(runtime, 'course.json'), 'utf8'));
   const groupMeta = new Map(catalog.groups.map(item => [item.id, item]));
@@ -121,7 +123,10 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     const [section, id, action, asset] = parts;
     const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     if (section === 'login' && method === 'POST') {
-      const key = request.socket.remoteAddress;
+      const edgeAddress = request.headers['cf-connecting-ip'];
+      const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
+      const key = trustCloudflare && loopback && typeof edgeAddress === 'string' && isIP(edgeAddress)
+        ? edgeAddress : request.socket.remoteAddress;
       const now = Date.now();
       for (const [address, info] of attempts) if (info.until < now) attempts.delete(address);
       const record = attempts.get(key) ?? { count: 0, until: now + 5 * 60 * 1000 };
@@ -292,12 +297,15 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
 
 if (require.main === module) {
   const runtime = path.resolve(process.env.AGRO_RUNTIME || 'runtime');
-  const { server, store } = createServer({ runtime, origins: (process.env.AGRO_ORIGINS || '').split(',').filter(Boolean) });
+  const { server, store } = createServer({ runtime, origins: (process.env.AGRO_ORIGINS || '').split(',').filter(Boolean),
+    trustCloudflare: process.env.AGRO_TRUST_CF_PROXY === '1' });
   if (process.argv[2] === 'init-admin') {
-    const password = fs.readFileSync(0, 'utf-8').trim();
     if (store.db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) throw Error('The initial administrator already exists.');
-    store.addUser({ login: process.argv[3], name: process.argv[4], role: 'admin' }, password);
-    console.log('Administrator account created.');
+    const generated = process.argv[5] === '--generated';
+    const password = generated ? undefined : fs.readFileSync(0, 'utf-8').trim();
+    if (!generated && !password) throw Error('An initial administrator password is required.');
+    const credentials = store.addUser({ login: process.argv[3], name: process.argv[4], role: 'admin' }, password);
+    console.log(generated ? credentials.temporary : 'Administrator account created.');
   } else {
     const host = process.env.AGRO_BIND || '127.0.0.1';
     server.listen(Number(process.env.PORT || 8787), host, () => console.log('AgroVision annotation API is ready.'));
