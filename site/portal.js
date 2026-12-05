@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const roleNames = { admin: 'Администратор', reviewer: 'Проверяющий', annotator: 'Разметчик' };
 const stateNames = { available: 'Доступна', working: 'В работе', submitted: 'На проверке', returned: 'На доработку', accepted: 'Принята' };
 const apiBase = window.AGRO_API;
+const sessionKey = 'agrovision-annotation/session/' + apiBase;
 let token = '', user, tab = '', editor, noticeTimer, notices = [], navigation = 0;
 const configured = typeof apiBase === 'string' && (apiBase === '' && ['localhost', '127.0.0.1'].includes(location.hostname) ||
   apiBase.startsWith('https://'));
@@ -32,7 +33,7 @@ async function send(path, method = 'GET', data, raw = false) {
   const response = await fetch(apiBase + path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.');
+    throw Object.assign(new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.'), { status: response.status });
   }
   return raw ? response.blob() : response.json();
 }
@@ -84,6 +85,30 @@ function setUser(account) {
   $('profileRole').textContent = roleNames[user.role];
   showNav();
   if (!user.change_password) void go(user.role === 'annotator' && !user.trained ? 'training' : 'groups');
+}
+
+function setToken(value) {
+  token = value;
+  try {
+    if (value) sessionStorage.setItem(sessionKey, value);
+    else sessionStorage.removeItem(sessionKey);
+  } catch (_) {}
+}
+
+async function restoreSession() {
+  try { token = sessionStorage.getItem(sessionKey) || ''; } catch (_) { return; }
+  if (!token) return;
+  const submit = $('loginForm').querySelector('button');
+  submit.disabled = true;
+  try {
+    setUser(await send('/api/session'));
+  } catch (error) {
+    if (error.status === 401) setToken('');
+    else {
+      token = '';
+      $('loginStatus').textContent = 'Не удалось восстановить вход. Обнови страницу или войди снова.';
+    }
+  } finally { submit.disabled = false; }
 }
 
 async function updateNotices() {
@@ -146,6 +171,9 @@ function showGroups(groups) {
   for (const group of listed) {
     const status = node('span', stateNames[group.status], 'tag ' + group.status);
     const actions = [status];
+    if (user.role === 'admin' && ['returned', 'accepted'].includes(group.status)) {
+      actions.push(button('Посмотреть', () => openGroupView(group.id)));
+    }
     if (group.status === 'accepted' && !group.practice) {
       actions.push(button('Выгрузить JSON', async () => download(await send('/api/exports/' + group.id, 'GET', undefined, true), 'agrovision_review_' + group.id + '.json')));
     } else if (group.status !== 'accepted' && (group.status !== 'submitted' || !annotate)) {
@@ -168,8 +196,9 @@ function showGroups(groups) {
         await go('groups');
       }));
     }
-    const message = group.note || [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
+    const message = [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
     const row = tile(group.name, message, actions);
+    if (group.note) row.firstElementChild.append(node('p', group.note, 'muted'));
     rows.append(row);
     if (group.status === 'accepted') acceptedRows.push(row);
   }
@@ -220,6 +249,19 @@ function envelope(mainTitle, framePath, actions) {
     $('main').replaceChildren(toolbar, frame);
   } else $('main').replaceChildren(frame);
   return frame;
+}
+
+async function openGroupView(id) {
+  const context = navigation;
+  const info = await send('/api/groups/' + id);
+  if (context !== navigation) return;
+  if (!info.readOnly) throw new Error('Статус группы изменился. Обнови список.');
+  const actions = [node('span', stateNames[info.status], 'tag ' + info.status), button('К списку', () => go('groups'))];
+  if (info.note) actions.push(node('small', info.note));
+  window.agroEditor = { catalog: info.catalog, annotations: info.annotations, readOnly: true,
+    image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)) };
+  editor = { leave() {}, changed: () => false };
+  envelope(info.name + ' · Только просмотр', 'editor/index.html', actions);
 }
 
 async function openEditor(id) {
@@ -432,7 +474,7 @@ $('loginForm').onsubmit = async event => {
   submit.disabled = true;
   try {
     const session = await send('/api/login', 'POST', Object.fromEntries(new FormData(form)));
-    token = session.token;
+    setToken(session.token);
     form.reset();
     $('loginStatus').textContent = '';
     setUser(session.user);
@@ -454,9 +496,11 @@ $('changeForm').onsubmit = async event => {
 $('logout').onclick = async () => {
   try {
     if (editor) await editor.leave();
-    await send('/api/logout', 'POST');
+    await send('/api/logout', 'POST').catch(error => {
+      if (error.status !== 401) throw error;
+    });
     ++navigation;
-    token = '';
+    setToken('');
     notices = [];
     $('unread').hidden = true;
     $('notificationsButton').setAttribute('aria-label', 'Уведомления');
@@ -474,4 +518,4 @@ setInterval(() => void updateNotices().catch(() => {}), 25000);
 if (!configured) {
   $('loginStatus').textContent = 'Сервер аккаунтов и снимков ещё не подключён.';
   $('loginForm').querySelector('button').disabled = true;
-}
+} else void restoreSession();

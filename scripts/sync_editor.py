@@ -46,10 +46,16 @@ def sync(checkout, root):
     src = (editor / 'annotation.js').read_text(encoding='utf-8')
     src = change(src, [
         ('function start(catalog, role, training = null) {', 'function start(catalog, role, training = null, web = null) {'),
-        ('const reviewing = role === "review";', 'const reviewing = role === "review";\n  const canReview = reviewing || Boolean(web?.review);'),
+        ('const reviewing = role === "review";', 'const reviewing = role === "review";\n  const readOnly = Boolean(web?.readOnly);\n  const canReview = !readOnly && (reviewing || Boolean(web?.review));'),
+        ('return reviewing ? images.filter(item => state.has(item.id)) : images;',
+         'return reviewing && !readOnly ? images.filter(item => state.has(item.id)) : images;'),
         ('const storageKey = "agrovision-labels-" + catalog.id;',
          'const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;'),
-        ('function persist() {\n    try {', 'function persist() {\n    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }\n    try {'),
+        ('function persist() {\n    try {', 'function persist() {\n    if (readOnly) return;\n    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }\n    try {'),
+        ('function save(entry) {\n', 'function save(entry) {\n    if (readOnly) return;\n'),
+        ('$("feedback").hidden = reviewing || !(verdict || feedback);', '$("feedback").hidden = (reviewing && !readOnly) || !(verdict || feedback);'),
+        ('async function importJson(input, expectingModelDraft = false) {\n',
+         'async function importJson(input, expectingModelDraft = false) {\n    if (readOnly) return;\n'),
         ('$("reviewPanel").hidden = !reviewing || !activeId();', '$("reviewPanel").hidden = !canReview || !activeId();'),
         ('$("reviewed").hidden = reviewing;', '$("reviewed").hidden = canReview;'),
         ('$("export").textContent = reviewing ? "Сохранить проверку"', '$("export").textContent = canReview ? "Сохранить проверку"'),
@@ -171,7 +177,9 @@ def sync(checkout, root):
          'setTimeout(() => URL.revokeObjectURL(url), 1000);\n    if (web?.browserDownload) training?.exportFinished(true);\n    message(reviewing ?'),
         ('if (data.workflow !== "independent_review") delete entry.qa_review;',
          'if (web?.save || data.workflow !== "independent_review") delete entry.qa_review;'),
-        ('state = restore(reviewing ? storageKey + "-qa" : storageKey);', '''state = web?.save ? new Map((web.annotations?.images || []).map(item => [item.id, item]))
+        ('    document.title = "AgroVision · Проверка разметки";\n    $("pageTitle").textContent = "Проверка разметки";',
+         '    const title = readOnly ? "Просмотр разметки" : "Проверка разметки";\n    document.title = "AgroVision · " + title;\n    $("pageTitle").textContent = title;'),
+        ('state = restore(reviewing ? storageKey + "-qa" : storageKey);', '''state = (web?.save || readOnly) ? new Map((web.annotations?.images || []).map(item => [item.id, item]))
     : restore(reviewing ? storageKey + "-qa" : storageKey);
   if (web?.save) {
     web.collect = () => {

@@ -120,13 +120,14 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
 
   function context(user, row, mode = '') {
     const review = canReview(user) && row.status === 'submitted';
+    const readOnly = user.role === 'admin' && ['returned', 'accepted'].includes(row.status);
     const own = row.owner === user.id && user.trained;
     if (mode === 'review' && !review) throw new Problem(403, 'Группа недоступна для проверки.');
-    if (!review && !own) throw new Problem(403, 'Группа недоступна.');
+    if (!review && !own && !readOnly) throw new Problem(403, 'Группа недоступна.');
     const meta = getMeta(row.id);
     const refs = meta.images.map(item => ({ ...item, image: `/api/image/groups/${row.id}/${encodeURIComponent(item.id)}` }));
-    const annotations = review ? (reviewOf(row) || dataOf(row)) : dataOf(row);
-    if (!review && row.status === 'returned' && annotations) {
+    const annotations = review || readOnly ? (reviewOf(row) || dataOf(row)) : dataOf(row);
+    if (own && row.status === 'returned' && annotations) {
       const notes = new Map(reviewOf(row)?.images.map(item => [item.id, item]));
       for (const item of annotations.images) {
         const verdict = notes.get(item.id);
@@ -135,9 +136,9 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         item.review_marks = verdict.review_marks;
       }
     }
-    return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review ? undefined : meta.draft },
-      annotations, revision: row.revision, review, name: meta.name, status: row.status,
-      writable: review || ['working', 'returned'].includes(row.status), note: row.note };
+    return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review || readOnly ? undefined : meta.draft },
+      annotations, revision: row.revision, review, readOnly, name: meta.name, status: row.status,
+      writable: !readOnly && (review || Boolean(own && ['working', 'returned'].includes(row.status))), note: row.note };
   }
 
   async function route(request, response, url) {
@@ -163,6 +164,10 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     const user = store.session(token);
     if (!user) throw new Problem(401, 'Войди в аккаунт.');
+    if (section === 'session' && !id && method === 'GET') {
+      response.setHeader('Cache-Control', 'no-store');
+      return json(response, user);
+    }
     if (section === 'logout' && method === 'POST') {
       db.prepare('DELETE FROM sessions WHERE digest=?').run(store.hashToken(token));
       return json(response, {});
@@ -244,7 +249,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         return json(response, {});
       }
       const work = context(user, current);
-      if (method === 'GET' && !action && (work.writable || current.status === 'submitted')) return json(response, work);
+      if (method === 'GET' && !action && (work.writable || work.readOnly || current.status === 'submitted')) return json(response, work);
       if (!work.writable) throw new Problem(403, 'Группа закрыта для правок.');
       if (!['draft', 'submit', 'review'].includes(action) || method !== 'PUT') throw new Problem(404, 'Действие не найдено.');
       const input = await body(request, 12 * 1024 * 1024);

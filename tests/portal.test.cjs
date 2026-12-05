@@ -33,6 +33,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const created = await add(token, login, role);
     const session = await logIn(login, created.temporary);
     assert.equal(session.user.change_password, 1);
+    assert.equal((await call('session', { token: session.token })).change_password, 1);
     await call('groups', { token: session.token, status: 403 });
     await call('password', { token: session.token, method: 'POST', body: { password } });
     return session.token;
@@ -43,6 +44,8 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const worker = await user(admin, 'worker', 'annotator');
     const second = await user(admin, 'second', 'annotator');
     const supervisor = await user(admin, 'reviewer', 'reviewer');
+    await call('session', { status: 401 });
+    assert.equal((await call('session', { token: admin })).login, 'admin');
     await call('groups', { status: 401 });
     await call('groups', { token: admin, headers: { Origin: 'https://other.test' }, status: 403 });
     await call('accounts', { token: worker, status: 404 });
@@ -79,6 +82,13 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.equal(rework.status, 'returned');
     assert.equal(rework.annotations.images[0].feedback_note, 'Проверь угол.');
     assert.deepEqual(rework.annotations.images[0].polygons[0].points[1], [185, 12]);
+    const returnedView = await call('groups/01-01', { token: admin });
+    assert.equal(returnedView.readOnly, true);
+    assert.equal(returnedView.writable, false);
+    assert.equal(returnedView.note, 'Проверь угол.');
+    assert.deepEqual(returnedView.annotations, { ...reviewed, workflow: 'independent_review' });
+    for (const action of ['draft', 'submit', 'review']) await call('groups/01-01/' + action, { token: admin, method: 'PUT', status: 403 });
+    await call('groups/01-01', { token: second, status: 403 });
     await call('groups/01-01/submit', { token: worker, method: 'PUT', body: { revision: rework.revision, annotations: rework.annotations } });
     review = await call('groups/01-01', { token: supervisor });
     reviewed.images[0].qa_review = { status: 'accepted', note: '' };
@@ -87,6 +97,12 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const exported = await call('exports/01-01', { token: admin });
     assert.equal(exported.workflow, 'independent_review');
     assert.equal(exported.images[0].qa_review.status, 'accepted');
+    const acceptedView = await call('groups/01-01', { token: admin });
+    assert.equal(acceptedView.readOnly, true);
+    assert.equal(acceptedView.writable, false);
+    assert.deepEqual(acceptedView.annotations, exported);
+    await call('groups/01-01/draft', { token: admin, method: 'PUT', status: 403 });
+    await call('groups/01-01', { token: worker, status: 403 });
     assert.equal((await call('notifications', { token: worker }))[0].kind, 'accepted');
     const uploaded = await call('groups/import', { token: worker, method: 'POST', body: annotationBundle(groups[1], [entry('S011')]) });
     assert.equal(uploaded.id, '01-02');
@@ -142,6 +158,8 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     await call('groups/01-03/review', { token: supervisor, method: 'PUT', body: {
       revision: incomplete.revision, annotations: incomplete.annotations, verdict: 'accepted' }, status: 400 });
     assert.deepEqual((await call('notifications', { token: supervisor })).slice(0, 2).map(item => item.group_id), ['01-03', '01-04']);
+    await call('logout', { token: admin, method: 'POST' });
+    await call('session', { token: admin, status: 401 });
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

@@ -202,7 +202,8 @@ function start(catalog, role, training = null, web = null) {
   const names = { RU: "Россия", KZ: "Казахстан", BY: "Беларусь", DE: "Германия", NL: "Нидерланды", US: "США" };
   const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;
   const reviewing = role === "review";
-  const canReview = reviewing || Boolean(web?.review);
+  const readOnly = Boolean(web?.readOnly);
+  const canReview = !readOnly && (reviewing || Boolean(web?.review));
   const modelDrafts = !reviewing && catalog.modelDraft
     ? mergeModelDraft(catalog.modelDraft, catalog.id, byId, new Map()).added : new Map();
   let state = new Map();
@@ -225,7 +226,7 @@ function start(catalog, role, training = null, web = null) {
   const groups = () => [...Array(Math.ceil(catalog.images.length / 10)).keys()].filter(slot => groupImages(slot).length);
   function groupImages(slot = group) {
     const images = catalog.images.slice(slot * 10, slot * 10 + 10);
-    return reviewing ? images.filter(item => state.has(item.id)) : images;
+    return reviewing && !readOnly ? images.filter(item => state.has(item.id)) : images;
   }
   const activeId = () => groupImages()[index]?.id;
   const record = id => state.get(id) || modelDrafts.get(id) || training?.initial(id) || {
@@ -246,6 +247,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   function persist() {
+    if (readOnly) return;
     if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }
     try {
       const key = reviewing ? storageKey + "-qa" : storageKey;
@@ -267,6 +269,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   function save(entry) {
+    if (readOnly) return;
     const previous = history.get(entry.id) || [];
     remember(previous, state.get(entry.id));
     history.set(entry.id, previous);
@@ -351,7 +354,7 @@ function start(catalog, role, training = null, web = null) {
       (entry.reviewed ? "Разметка готова, ждёт проверки" : "Разметчик не завершил снимок");
     $("reviewState").className = verdict === "changes_requested" ? "hint review-returned" : "hint";
     const feedback = entry.qa_review ? entry.qa_review.note : entry.feedback_note || web?.feedback?.get(entry.id)?.feedback_note;
-    $("feedback").hidden = reviewing || !(verdict || feedback);
+    $("feedback").hidden = (reviewing && !readOnly) || !(verdict || feedback);
     const needsWork = verdict === "changes_requested" || (!verdict && entry.feedback_note);
     $("feedback").className = needsWork ? "hint review-returned" : "hint";
     const feedbackTitle = verdict === "accepted" ? "Принято" : verdict === "changes_requested" ? "На доработку" : "Замечание проверки";
@@ -1247,6 +1250,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   async function importJson(input, expectingModelDraft = false) {
+    if (readOnly) return;
     const file = input.files[0];
     input.value = "";
     if (!file) return;
@@ -1528,11 +1532,12 @@ function start(catalog, role, training = null, web = null) {
     }
   });
   if (reviewing) {
-    document.title = "AgroVision · Проверка разметки";
-    $("pageTitle").textContent = "Проверка разметки";
+    const title = readOnly ? "Просмотр разметки" : "Проверка разметки";
+    document.title = "AgroVision · " + title;
+    $("pageTitle").textContent = title;
     canvas.setAttribute("aria-label", "Снимок для проверки");
   }
-  state = web?.save ? new Map((web.annotations?.images || []).map(item => [item.id, item]))
+  state = (web?.save || readOnly) ? new Map((web.annotations?.images || []).map(item => [item.id, item]))
     : restore(reviewing ? storageKey + "-qa" : storageKey);
   if (web?.save) {
     web.collect = () => {
