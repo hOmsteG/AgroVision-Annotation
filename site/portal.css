@@ -25,8 +25,6 @@ form {display:grid;gap:.85rem}
 .brand-icon {display:block;width:2.35rem;height:2.35rem;flex:none}
 .profile>div {text-align:right}
 .seed-balance {display:inline-flex;align-items:center;gap:.35rem;background:#22382e;color:#c1e7ad;border:1px solid #415b49;border-radius:.5rem;padding:.22rem .5rem;font-variant-numeric:tabular-nums;white-space:nowrap}
-.account-balance {display:flex;align-items:center;gap:.25rem}
-.account-balance button {min-width:2.1rem;padding:.28rem .45rem}
 .profile-icon {position:relative;display:grid;place-items:center;width:2.45rem;min-width:2.45rem;padding:.4rem}
 .profile-icon[aria-current="page"] {background:#2c4237;border-color:#547864}
 .bell {position:relative;width:.82rem;height:.85rem;border:1.6px solid currentColor;border-radius:50% 50% .12rem .12rem;transform:translateY(-.04rem)}
@@ -70,13 +68,72 @@ form {display:grid;gap:.85rem}
 #statusText {overflow-wrap:anywhere}
 #dismissStatus {padding:0 .3rem;line-height:1.2;border-color:transparent;background:transparent;font-size:1.2rem}
 .new-account {padding:1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.65rem}
-#newAccount,.account-edit {display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
-.account-edit .account-active {justify-items:center}
-.account-edit input[type="checkbox"] {width:auto;justify-self:center}
+.account-heading {display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem}
+.account-heading h1 {margin:0}
+.account-add {display:grid;place-items:center;width:2.65rem;height:2.65rem;padding:0;font-size:1.55rem;line-height:1}
+.account-list {display:grid;gap:.55rem;container-type:inline-size}
+.account-card {
+  display:grid;
+  grid-template-columns:minmax(8rem,1fr) minmax(8.5rem,1.15fr) minmax(9.4rem,1fr) 3.9rem 7.4rem auto;
+  grid-template-areas:"identity name role active balance actions";
+  align-items:end;
+  gap:.65rem;
+  min-height:6.35rem;
+  padding:.75rem .9rem;
+  background:var(--panel);
+  border:1px solid var(--edge);
+  border-radius:.55rem;
+}
+.account-identity {grid-area:identity;align-self:center;min-width:0;overflow-wrap:anywhere}
+.account-identity h2 {margin:0}
+.account-identity small {margin-top:.15rem}
+.account-name {grid-area:name}
+.account-role {grid-area:role}
+.account-card label {min-width:0;color:var(--muted);grid-template-rows:auto 2.65rem}
+.account-card label input:not([type=checkbox]),.account-card label select {min-width:0;width:100%;color:#eef3ee}
+.account-active {grid-area:active;justify-items:center}
+.account-active input {width:1rem;height:1rem;margin:0;align-self:center;accent-color:var(--mint)}
+.account-balance {grid-area:balance;display:grid;justify-items:start;gap:.3rem}
+.account-balance .seed-balance {font-size:.85rem;padding:.12rem .42rem}
+.account-adjustment {display:flex;gap:.3rem}
+.account-adjustment button {min-width:2.05rem;min-height:1.85rem;padding:0 .42rem;line-height:1.15}
+.account-actions {grid-area:actions;display:grid;grid-template-columns:6.25rem 9.1rem 5.25rem;gap:.4rem}
+.account-actions button {min-height:2.65rem;padding:.5rem .45rem;font-size:.9rem;white-space:nowrap}
+@container (max-width:66rem) {
+  .account-card {
+    grid-template-columns:minmax(8rem,.85fr) minmax(8.5rem,1.1fr) minmax(9.4rem,1fr) 3.9rem;
+    grid-template-areas:"identity name role active" "balance actions actions actions";
+    row-gap:.75rem;
+  }
+  .account-balance {grid-auto-flow:column;align-items:center}
+  .account-actions {justify-content:end}
+}
+@container (max-width:51rem) {
+  .account-balance {grid-auto-flow:row}
+}
+@container (max-width:36rem) {
+  .account-card {
+    grid-template-columns:minmax(0,1fr) 3.25rem 4rem;
+    grid-template-areas:"identity balance balance" "name name name" "role role active" "actions actions actions";
+  }
+  .account-balance {justify-items:end}
+  .account-actions {display:flex;flex-wrap:wrap;justify-content:flex-start}
+  .account-actions button {padding-inline:.7rem}
+}
 button.danger {border-color:#a86260;color:#ffc8c6}
 #confirmActionForm .actions {margin-top:.9rem}
 dialog {background:var(--panel);color:inherit;border:1px solid var(--edge);border-radius:.65rem;max-width:28rem}
 dialog::backdrop {background:#000b}
+.account-dialog {width:min(calc(100% - 2rem),26rem);padding:1.25rem}
+.account-dialog h2,.account-dialog p {margin:0}
+.dialog-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.55rem}
+.password-field {display:grid;grid-template-columns:minmax(0,1fr) 2.65rem;gap:.4rem}
+.password-field input {font-family:monospace}
+.password-field input::-ms-reveal {display:none}
+.password-eye {display:grid;place-items:center;padding:0}
+.password-eye svg {width:1.2rem;height:1.2rem}
+.password-eye .eye-slash {visibility:hidden}
+.password-eye.is-visible .eye-slash {visibility:visible}
 output {font-family:monospace;overflow-wrap:anywhere;background:#101813;border-radius:.35rem;padding:.5rem}
 .payout-balances {display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
 .payout-balances>div {flex:1 0 8rem;padding:.65rem .85rem;background:var(--panel);border:1px solid var(--edge);border-radius:.55rem}

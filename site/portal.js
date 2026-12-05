@@ -468,8 +468,17 @@ function showNotifications() {
 
 function showTemporary(temporary) {
   if (!temporary) return;
-  $('oneTimePassword').textContent = temporary;
+  $('oneTimePassword').value = temporary;
+  setTemporaryVisibility(false);
   $('secretDialog').showModal();
+}
+
+function setTemporaryVisibility(visible) {
+  $('oneTimePassword').type = visible ? 'text' : 'password';
+  const toggle = $('toggleTemporaryPassword');
+  toggle.classList.toggle('is-visible', visible);
+  toggle.title = visible ? 'Скрыть пароль' : 'Показать пароль';
+  toggle.setAttribute('aria-label', toggle.title);
 }
 
 function confirmTypedAction({ title, label, expected, hint, command, targetTab, success, apply }) {
@@ -530,23 +539,32 @@ function editBalance(account, operation, title) {
 }
 
 function showAccounts(accounts) {
-  pane('Аккаунты', 'Создавай аккаунты, меняй роли и блокируй доступ.');
-  $('main').append($('accountsTemplate').content.cloneNode(true));
-  $('newAccount').onsubmit = async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const submit = form.querySelector('button');
-    submit.disabled = true;
-    try {
-      const { temporary } = await send('/api/accounts', 'POST', Object.fromEntries(new FormData(form)));
-      await go('accounts');
-      showTemporary(temporary);
-    } catch (error) { notice(error.message, true); }
-    finally { submit.disabled = false; }
-  };
-  $('accountList').className = 'table';
+  pane('Аккаунты');
+  const heading = node('div', '', 'account-heading');
+  const add = button('+', () => {
+    $('newAccount').reset();
+    $('newAccountError').hidden = true;
+    $('newAccountDialog').showModal();
+  }, true);
+  add.classList.add('account-add');
+  add.setAttribute('aria-label', 'Новый аккаунт');
+  add.title = 'Новый аккаунт';
+  const list = node('section', '', 'account-list');
+  list.id = 'accountList';
+  list.setAttribute('aria-label', 'Список аккаунтов');
+  heading.append($('main').firstElementChild, add);
+  $('main').append(heading, list);
   for (const account of accounts) {
-    const editor = node('div', '', 'account-edit');
+    const row = node('article', '', 'account-card');
+    const identity = node('div', '', 'account-identity');
+    const login = node('h2', account.login);
+    login.id = 'account-login-' + account.id;
+    row.setAttribute('aria-labelledby', login.id);
+    identity.append(login);
+    if (account.role === 'annotator') {
+      identity.append(node('small', account.trained ? 'Курс пройден' : 'Курс ещё не пройден'));
+    }
+    row.append(identity);
     const name = node('input');
     name.value = account.name;
     name.maxLength = 120;
@@ -557,19 +575,20 @@ function showAccounts(accounts) {
     active.type = 'checkbox';
     active.checked = account.active;
     role.disabled = active.disabled = account.id === user.id;
-    for (const [title, control] of [['Имя', name], ['Роль', role], ['Активен', active]]) {
-      const label = node('label', title, control === active ? 'account-active' : '');
+    for (const [title, control, field] of [['Имя', name, 'name'], ['Роль', role, 'role'], ['Активен', active, 'active']]) {
+      const label = node('label', title, 'account-' + field);
       label.append(control);
-      editor.append(label);
+      row.append(label);
     }
+    const actions = node('div', '', 'account-actions');
     const save = button('Сохранить', async () => {
       await send('/api/accounts/' + account.id, 'PATCH', { name: name.value, role: role.value, active: active.checked });
       await go('accounts');
       notice('Настройки аккаунта сохранены.');
     });
-    editor.append(save);
+    actions.append(save);
     if (account.id !== user.id) {
-      editor.append(button('Сбросить пароль', async () => {
+      actions.append(button('Сбросить пароль', async () => {
         if (!confirm(`Сбросить пароль для ${account.login}?`)) return;
         showTemporary((await send('/api/accounts/' + account.id, 'PATCH', { reset: true })).temporary);
       }));
@@ -580,21 +599,24 @@ function showAccounts(accounts) {
         apply: login => send('/api/accounts/' + account.id, 'DELETE', { login })
       }));
       remove.classList.add('danger');
-      editor.append(remove);
+      actions.append(remove);
     }
-    const training = account.role === 'annotator' ? (account.trained ? ' · Курс пройден' : ' · Курс ещё не пройден') : '';
     if (Number.isInteger(account.balance)) {
       const wallet = node('div', '', 'account-balance');
-      wallet.append(node('span', `🌱 ${formatSeeds.format(account.balance)}`, 'seed-balance'));
+      const balance = node('span', `🌱 ${formatSeeds.format(account.balance)}`, 'seed-balance');
+      balance.title = 'Баланс в семенах';
+      const adjustment = node('div', '', 'account-adjustment');
       for (const [icon, operation, label] of [['+', 'add', 'Добавить семена'], ['−', 'subtract', 'Вычесть семена'], ['✎', 'set', 'Изменить баланс']]) {
         const control = button(icon, () => editBalance(account, operation, label));
         control.title = label;
         control.setAttribute('aria-label', label);
-        wallet.append(control);
+        adjustment.append(control);
       }
-      editor.append(wallet);
+      wallet.append(balance, adjustment);
+      row.append(wallet);
     }
-    $('accountList').append(tile(account.login, roleNames[account.role] + training, [editor]));
+    row.append(actions);
+    list.append(row);
   }
 }
 
@@ -667,7 +689,30 @@ $('logout').onclick = async () => {
 $('nav').onclick = event => { if (event.target.closest('button')) void go(event.target.closest('button').dataset.tab); };
 $('notificationsButton').onclick = () => go('notifications');
 $('dismissStatus').onclick = () => notice('');
-$('secretDialog').addEventListener('close', () => { $('oneTimePassword').textContent = ''; });
+$('newAccount').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = $('createAccount'), cancel = $('cancelNewAccount'), feedback = $('newAccountError');
+  if (submit.disabled) return;
+  submit.disabled = cancel.disabled = true;
+  feedback.hidden = true;
+  try {
+    const { temporary } = await send('/api/accounts', 'POST', Object.fromEntries(new FormData(form)));
+    $('newAccountDialog').close();
+    showTemporary(temporary);
+    await go('accounts');
+  } catch (error) {
+    feedback.textContent = error.message;
+    feedback.hidden = false;
+  } finally { submit.disabled = cancel.disabled = false; }
+};
+$('cancelNewAccount').onclick = () => $('newAccountDialog').close();
+$('newAccountDialog').addEventListener('cancel', event => { if ($('createAccount').disabled) event.preventDefault(); });
+$('toggleTemporaryPassword').onclick = () => setTemporaryVisibility($('oneTimePassword').type === 'password');
+$('secretDialog').addEventListener('close', () => {
+  $('oneTimePassword').value = '';
+  setTemporaryVisibility(false);
+});
 $('cancelAction').onclick = () => $('confirmActionDialog').close();
 $('cancelBalance').onclick = () => $('balanceDialog').close();
 window.addEventListener('beforeunload', event => { if (editor?.changed()) { event.preventDefault(); event.returnValue = ''; } });

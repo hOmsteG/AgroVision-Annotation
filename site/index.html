@@ -53,11 +53,33 @@
       <button id="dismissStatus" type="button" aria-label="Закрыть уведомление" title="Закрыть уведомление">×</button>
     </div>
   </div>
-  <template id="accountsTemplate"><div class="new-account"><h2>Новый аккаунт</h2><form id="newAccount">
-    <label>Имя<input name="name" maxlength="120" required></label><label>Логин<input name="login" maxlength="32" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" required></label>
-    <label>Роль<select name="role"><option value="annotator">Разметчик</option><option value="reviewer">Проверяющий</option><option value="admin">Администратор</option></select></label>
-    <button class="primary">Создать аккаунт</button></form></div><div id="accountList"></div></template>
-  <dialog id="secretDialog"><form method="dialog"><h2>Временный пароль</h2><p>Передай его владельцу аккаунта. Он сменит пароль при первом входе.</p><output id="oneTimePassword"></output><button class="primary">Закрыть</button></form></dialog>
+  <dialog id="newAccountDialog" class="account-dialog" aria-labelledby="newAccountTitle">
+    <form id="newAccount">
+      <h2 id="newAccountTitle">Новый аккаунт</h2>
+      <label>Имя<input name="name" maxlength="120" autocomplete="off" required autofocus></label>
+      <label>Логин<input name="login" maxlength="32" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" autocomplete="off" spellcheck="false" title="От 3 до 32 символов, латинские строчные буквы, цифры, точка, дефис или подчёркивание" required></label>
+      <label>Роль<select name="role"><option value="annotator">Разметчик</option><option value="reviewer">Проверяющий</option><option value="admin">Администратор</option></select></label>
+      <p id="newAccountError" class="error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="cancelNewAccount" type="button">Отмена</button><button id="createAccount" class="primary" type="submit">Создать аккаунт</button></div>
+    </form>
+  </dialog>
+  <dialog id="secretDialog" class="account-dialog" aria-labelledby="secretTitle">
+    <form method="dialog">
+      <h2 id="secretTitle">Временный пароль</h2>
+      <p class="muted">Передай его владельцу аккаунта. Он сменит пароль при первом входе.</p>
+      <div class="password-field">
+        <input id="oneTimePassword" type="password" aria-label="Временный пароль" autocomplete="off" readonly>
+        <button id="toggleTemporaryPassword" type="button" class="password-eye" aria-label="Показать пароль" title="Показать пароль">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 12s3.5-5.5 9.5-5.5 9.5 5.5 9.5 5.5-3.5 5.5-9.5 5.5S2.5 12 2.5 12Z"/>
+            <circle cx="12" cy="12" r="2.6"/>
+            <path class="eye-slash" d="m4 4 16 16"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-actions"><button class="primary" autofocus>Закрыть</button></div>
+    </form>
+  </dialog>
   <dialog id="balanceDialog" aria-labelledby="balanceTitle">
     <form id="balanceForm">
       <h2 id="balanceTitle"></h2>
