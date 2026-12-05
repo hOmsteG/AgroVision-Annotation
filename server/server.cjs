@@ -92,8 +92,11 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   };
   const dataOf = group => JSON.parse(group.draft ?? 'null');
   const reviewOf = group => JSON.parse(group.review ?? 'null');
-  const getListItem = row => ({ id: row.id, name: getMeta(row.id).name, status: row.status, updated: row.updated,
-    size: getMeta(row.id).images.length, owner: row.owner_name, note: row.note });
+  function getListItem(row) {
+    const { name, images } = getMeta(row.id);
+    return { id: row.id, name, status: row.status, updated: row.updated, size: images.length,
+      range: `${images[0].id}–${images.at(-1).id}`, owner: row.owner_name, note: row.note };
+  }
 
   function context(user, row, mode = '') {
     const review = canReview(user) && row.status === 'submitted';
@@ -187,6 +190,25 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
           : " WHERE g.status IN ('submitted','accepted') ORDER BY g.status != 'submitted',g.updated DESC")).all()
           : db.prepare(base + " WHERE g.status='available' OR (g.owner=? AND g.status IN ('working','submitted','returned')) ORDER BY g.status='available',g.id").all(user.id);
         return json(response, rows.map(getListItem));
+      }
+      if (id === 'import' && method === 'POST' && user.role === 'annotator' && user.trained) {
+        const file = await body(request, 12 * 1024 * 1024);
+        if (!Array.isArray(file.images) || file.images.length < 1 || file.workflow === 'model_draft') {
+          throw new Problem(400, 'Выбери JSON с сохранённой разметкой одной группы.');
+        }
+        const source = catalog.groups.find(group => (group.package === file.package_id || group.legacy && group.legacy === file.package_id) &&
+          file.images.every(item => group.images.some(scene => scene.id === item?.id)));
+        if (!source) throw new Problem(400, 'Снимки из файла должны относиться к одной доступной группе.');
+        if (source.package === file.package_id && file.review_scope !== 'full_image') {
+          throw new Problem(400, 'В файле нет подтверждения разметки всего кадра.');
+        }
+        if (source.package !== file.package_id) {
+          file.package_id = source.package;
+          for (const item of file.images) { item.reviewed = false; item.no_visible_fields = false; }
+        }
+        const annotations = normalize(source, file, false);
+        store.claim(user, source.id, JSON.stringify(annotations));
+        return json(response, { id: source.id });
       }
       const meta = getMeta(id);
       if (action === 'claim' && method === 'POST' && user.role === 'annotator' && user.trained) {

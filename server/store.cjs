@@ -120,13 +120,13 @@ function openStore(path, catalog) {
     });
   }
 
-  function claim(actor, id) {
+  function claim(actor, id, draft = null) {
     return transaction(() => {
       if (db.prepare("SELECT id FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(actor.id)) {
         throw new Problem(409, 'У тебя уже есть группа. Заверши её или дождись проверки.');
       }
-      const result = db.prepare("UPDATE groups SET owner=?, status='working', revision=revision+1, updated=? WHERE id=? AND status='available'")
-        .run(actor.id, Date.now(), id);
+      const result = db.prepare("UPDATE groups SET owner=?, status='working', draft=?, revision=revision+1, updated=? WHERE id=? AND status='available'")
+        .run(actor.id, draft, Date.now(), id);
       if (!result.changes) throw new Problem(409, 'Эту группу уже взяли. Обнови список.');
       event(id, actor.id, 'claimed');
       return group(id);

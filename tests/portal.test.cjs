@@ -85,7 +85,9 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.equal(exported.workflow, 'independent_review');
     assert.equal(exported.images[0].qa_review.status, 'accepted');
     assert.equal((await call('notifications', { token: worker }))[0].kind, 'accepted');
-    await call('groups/01-02/claim', { token: worker, method: 'POST' });
+    const uploaded = await call('groups/import', { token: worker, method: 'POST', body: annotationBundle(groups[1], [entry('S011')]) });
+    assert.equal(uploaded.id, '01-02');
+    assert.equal((await call('groups/01-02', { token: worker })).annotations.images[0].id, 'S011');
     const answers = { schema: 'agrovision-quick-labels-v1', package_id: catalog.quick.id, pack: 5,
       answers: [{ ...catalog.quick.tasks[0], answer: 'field' }] };
     await call('quick', { token: worker, method: 'PUT', body: answers });

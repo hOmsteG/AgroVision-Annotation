@@ -110,6 +110,25 @@ function showGroups(groups) {
     return;
   }
   const current = annotate && groups.find(item => item.status !== 'available');
+  if (annotate && !current && groups.length) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.hidden = true;
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      try {
+        if (file.size > 12 * 1024 * 1024) throw new Error('Файл слишком большой.');
+        const data = JSON.parse(await file.text());
+        if (!confirm('Импортировать разметку и взять соответствующую группу?')) return;
+        const { id } = await send('/api/groups/import', 'POST', data);
+        await openEditor(id);
+      } catch (error) { notice(error instanceof SyntaxError ? 'Не удалось прочитать JSON.' : error.message, true); }
+    };
+    $('main').append(button('Продолжить из JSON', () => input.click()), input);
+  }
   const rows = node('div', '', 'table');
   for (const group of groups) {
     if (current && group.id !== current.id) continue;
@@ -135,7 +154,7 @@ function showGroups(groups) {
         await go('groups');
       }));
     }
-    const message = group.note || (group.owner ? `${group.size} снимков · ${group.owner}` : `${group.size} снимков`);
+    const message = group.note || [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
     rows.append(tile(group.name, message, actions));
   }
   if (!rows.children.length) rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
