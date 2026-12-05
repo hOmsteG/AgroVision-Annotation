@@ -15,6 +15,7 @@
   <header class="top">
     <div class="brand"><img class="brand-icon" src="agrovision.png" alt="" width="38" height="38"><div>AgroVision <small>Обучение нейросети</small></div></div>
     <div id="profile" class="profile" hidden>
+      <span id="profileBalance" class="seed-balance" hidden><span aria-hidden="true">🌱</span> <span id="profileSeedCount"></span></span>
       <div><strong id="profileName"></strong><small id="profileRole"></small></div>
       <button id="notificationsButton" class="profile-icon light" type="button" aria-label="Уведомления" title="Уведомления"><span class="bell" aria-hidden="true"></span><span id="unread" aria-hidden="true" hidden></span></button>
       <button id="logout" class="profile-icon light" type="button" aria-label="Выйти" title="Выйти"><span class="exit-door" aria-hidden="true"><span class="exit-arrow"></span></span></button>
@@ -45,13 +46,25 @@
       <button data-tab="accounts">Аккаунты</button>
     </nav>
     <main id="main"></main>
-    <p id="status" class="feedback" role="status" hidden></p>
+    <div id="status" class="feedback" hidden>
+      <span id="statusText" role="status" aria-atomic="true"></span>
+      <button id="dismissStatus" type="button" aria-label="Закрыть уведомление" title="Закрыть уведомление">×</button>
+    </div>
   </div>
   <template id="accountsTemplate"><div class="new-account"><h2>Новый аккаунт</h2><form id="newAccount">
     <label>Имя<input name="name" maxlength="120" required></label><label>Логин<input name="login" maxlength="32" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" required></label>
     <label>Роль<select name="role"><option value="annotator">Разметчик</option><option value="reviewer">Проверяющий</option><option value="admin">Администратор</option></select></label>
     <button class="primary">Создать аккаунт</button></form></div><div id="accountList"></div></template>
   <dialog id="secretDialog"><form method="dialog"><h2>Временный пароль</h2><p>Передай его владельцу аккаунта. Он сменит пароль при первом входе.</p><output id="oneTimePassword"></output><button class="primary">Закрыть</button></form></dialog>
+  <dialog id="balanceDialog" aria-labelledby="balanceTitle">
+    <form id="balanceForm">
+      <h2 id="balanceTitle"></h2>
+      <p id="balanceCurrent" class="muted"></p>
+      <label>Количество семян<input id="balanceAmount" type="number" step="1" max="1000000000" required></label>
+      <p id="balanceError" class="error" role="alert" hidden></p>
+      <div class="actions"><button id="cancelBalance" type="button">Отмена</button><button class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
   <dialog id="confirmActionDialog" aria-labelledby="confirmActionTitle">
     <form id="confirmActionForm">
       <h2 id="confirmActionTitle"></h2>

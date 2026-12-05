@@ -2,6 +2,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomBytes, scryptSync, timingSafeEqual } = require('node:crypto');
 
 const ROLES = ['admin', 'reviewer', 'annotator'];
+const MAX_ACTIVE_GROUPS = 5;
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const hashToken = token => createHash('sha256').update(token).digest('hex');
 const passwordOptions = { N: 65536, r: 8, p: 2, maxmem: 96 * 1024 * 1024 };
@@ -49,6 +50,12 @@ function openStore(path, catalog) {
       group_id TEXT REFERENCES groups, owner INTEGER REFERENCES users, scene_id TEXT NOT NULL,
       run TEXT NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY(group_id,owner,scene_id,run)
     );
+    CREATE TABLE IF NOT EXISTS balance_entries (
+      id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users, delta INTEGER NOT NULL,
+      kind TEXT NOT NULL, group_id TEXT REFERENCES groups, scene_id TEXT, actor INTEGER REFERENCES users, created INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS balance_by_owner ON balance_entries(owner);
+    CREATE UNIQUE INDEX IF NOT EXISTS one_scene_reward ON balance_entries(owner,group_id,scene_id) WHERE kind='reward';
   `);
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'practice')) {
     db.exec('ALTER TABLE groups ADD COLUMN practice INTEGER NOT NULL DEFAULT 0 CHECK (practice IN (0,1))');
@@ -58,8 +65,7 @@ function openStore(path, catalog) {
       db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER');
     }
     if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'past_submission')) {
-      db.exec(`ALTER TABLE groups ADD COLUMN past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1));
-        DROP INDEX IF EXISTS one_active_group;`);
+      db.exec('ALTER TABLE groups ADD COLUMN past_submission INTEGER NOT NULL DEFAULT 0 CHECK (past_submission IN (0,1))');
     }
     if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'rework_started')) {
       db.exec(`ALTER TABLE groups ADD COLUMN rework_started INTEGER NOT NULL DEFAULT 0 CHECK (rework_started IN (0,1));
@@ -67,14 +73,22 @@ function openStore(path, catalog) {
           SELECT id FROM users WHERE trained=1 AND change_password=0
         );`);
     }
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS one_active_group ON groups(owner)
-      WHERE past_submission=0 AND status IN ('working','submitted','returned');`);
+    // Keep the previous index name so older servers can still open databases with multiple active groups.
+    const oldIndex = db.prepare('PRAGMA index_list(groups)').all().find(index => index.name === 'one_active_group');
+    if (oldIndex?.unique) db.exec('DROP INDEX one_active_group');
+    db.exec(`CREATE INDEX IF NOT EXISTS one_active_group ON groups(owner)
+      WHERE status IN ('working','submitted','returned');`);
   });
   const insert = db.prepare('INSERT OR IGNORE INTO groups(id,practice) VALUES (?,?)');
   catalog.groups.forEach(group => insert.run(group.id, Number(Boolean(group.practice))));
   const publicUser = 'id, login, name, role, active, trained, change_password';
   const missingHash = '0'.repeat(32) + ':' + '0'.repeat(128);
-  const getUser = id => db.prepare(`SELECT ${publicUser} FROM users WHERE id=? AND deleted_at IS NULL`).get(id);
+  const balance = owner => db.prepare('SELECT coalesce(sum(delta), 0) AS value FROM balance_entries WHERE owner=?').get(owner).value;
+  const getUser = id => {
+    const user = db.prepare(`SELECT ${publicUser} FROM users WHERE id=? AND deleted_at IS NULL`).get(id);
+    if (user?.role === 'annotator') user.balance = balance(id);
+    return user;
+  };
   const group = id => db.prepare('SELECT * FROM groups WHERE id=?').get(id);
   const requiredText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
 
@@ -158,10 +172,27 @@ function openStore(path, catalog) {
     });
   }
 
+  function changeBalance(actor, id, { operation, amount }) {
+    return transaction(() => {
+      if (getUser(id)?.role !== 'annotator') throw new Problem(404, 'Разметчик не найден.');
+      if (!['add', 'subtract', 'set'].includes(operation) || !Number.isInteger(amount) || amount < (operation === 'set' ? 0 : 1) || amount > 1_000_000_000) {
+        throw new Problem(400, 'Введите целое число в допустимом диапазоне.');
+      }
+      const current = balance(id);
+      const next = operation === 'set' ? amount : current + (operation === 'add' ? amount : -amount);
+      if (next < 0) throw new Problem(400, 'На балансе недостаточно семян.');
+      if (next > 1_000_000_000) throw new Problem(400, 'Баланс превышает допустимый максимум.');
+      if (current !== next) db.prepare('INSERT INTO balance_entries(owner,delta,kind,actor,created) VALUES(?,?,?,?,?)')
+        .run(id, next - current, operation, actor.id, Date.now());
+      return { balance: next };
+    });
+  }
+
   function claim(actor, id, draft = null) {
     return transaction(() => {
-      if (db.prepare("SELECT id FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(actor.id)) {
-        throw new Problem(409, 'У тебя уже есть группа. Заверши её или дождись проверки.');
+      const { count } = db.prepare("SELECT count(*) AS count FROM groups WHERE owner=? AND status IN ('working','submitted','returned')").get(actor.id);
+      if (count >= MAX_ACTIVE_GROUPS) {
+        throw new Problem(409, `У тебя уже ${MAX_ACTIVE_GROUPS} активных групп. Дождись приёмки одной из них.`);
       }
       const result = db.prepare("UPDATE groups SET owner=?, status='working', draft=?, revision=revision+1, updated=? WHERE id=? AND status='available'")
         .run(actor.id, draft, Date.now(), id);
@@ -194,6 +225,11 @@ function openStore(path, catalog) {
       if (kind) {
         event(current.id, actor.id, kind, kind === 'submitted' ? draft : review);
         notify(current.id, current.owner, kind);
+      }
+      if (!current.practice && change.rewardScenes?.length) {
+        const reward = db.prepare(`INSERT INTO balance_entries(owner,delta,kind,group_id,scene_id,actor,created)
+          VALUES(?,20,'reward',?,?,?,?) ON CONFLICT(owner,group_id,scene_id) WHERE kind='reward' DO NOTHING`);
+        for (const id of change.rewardScenes) reward.run(current.owner, current.id, id, actor.id, Date.now());
       }
       return group(current.id);
     });
@@ -253,7 +289,8 @@ function openStore(path, catalog) {
     });
   }
 
-  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, claim, writeGroup, startRework, writeFeedback, release, receivePastWork, transaction, hashToken };
+  return { db, group, addUser, login, session, replacePassword, accountUpdate, deleteAccount, balance, changeBalance,
+    claim, writeGroup, startRework, writeFeedback, release, receivePastWork, transaction, hashToken };
 }
 
-module.exports = { openStore, Problem };
+module.exports = { openStore, Problem, MAX_ACTIVE_GROUPS };

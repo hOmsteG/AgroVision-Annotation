@@ -21,13 +21,19 @@ def change(text, pairs):
 
 
 def editor_controls(html, prefix):
-    return change(html, [
+    html = change(html, [
         ('</head>', f'  <link rel="stylesheet" href="{prefix}interactions.css">\n</head>'),
         ('<option value="200">200%</option></select>',
          '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
         (f'  <script src="{prefix}annotation.js"></script>',
          f'  <script src="{prefix}interactions.js"></script>\n  <script src="{prefix}annotation.js"></script>'),
     ])
+    for slider, label in [('width', 'маркера'), ('pencilWidth', 'карандаша')]:
+        marker = f'<input id="{slider}"'
+        html = change(html, [(marker, f'<button type="button" class="width-step" data-range="{slider}" data-step="-1" aria-label="Уменьшить толщину {label}">−</button>\n        {marker}')])
+        closing = f'<output id="{slider}Value"'
+        html = change(html, [(closing, f'<button type="button" class="width-step" data-range="{slider}" data-step="1" aria-label="Увеличить толщину {label}">+</button>\n        {closing}')])
+    return html
 
 
 def sync(checkout, root):
@@ -40,8 +46,7 @@ def sync(checkout, root):
     training = root / 'site/training'
     quick = root / 'site/quick'
     quick.mkdir(exist_ok=True)
-    for name in ('geometry.js', 'regions.js'):
-        shutil.copyfile(editor / name, target / name)
+    shutil.copyfile(editor / 'geometry.js', target / 'geometry.js')
     shutil.copytree(editor / 'vendor', target / 'vendor', dirs_exist_ok=True)
     src = (editor / 'annotation.js').read_text(encoding='utf-8')
     src = change(src, [
@@ -57,9 +62,54 @@ def sync(checkout, root):
     }
     result.set(image.id, image);'''),
         ('function start(catalog, role, training = null) {', 'function start(catalog, role, training = null, web = null) {'),
+        ('module.exports = { validPolygon, validContour,', 'module.exports = { frameSize, validPolygon, validContour,'),
+        ('''    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(sceneCoverage.percent) + "%" : "—";
+    $("coverageBar").value = sceneCoverage?.percent || 0;
+    $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
+      : sceneCoverage?.percent >= 95 ? "Цель 95% достигнута" : "Цель разметки — 95%";''', '''    const percent = sceneCoverage?.percent;
+    const target = web?.minimumCoverage;
+    const shown = target && percent < target ? Math.floor(percent * 10) / 10 : percent;
+    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(shown) + "%" : "—";
+    $("coverageBar").value = percent || 0;
+    if (target) {
+      $("coverageGoal").hidden = false;
+      $("coverageGoal").textContent = `Для отправки нужно не менее ${target}%`;
+    } else {
+      $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
+        : percent >= 95 ? "Цель 95% достигнута" : "Цель разметки — 95%";
+    }'''),
         ('const reviewing = role === "review";', 'const reviewing = role === "review";\n  const readOnly = Boolean(web?.readOnly);\n  const canReview = !readOnly && (reviewing || Boolean(web?.review));'),
         ('return reviewing ? images.filter(item => state.has(item.id)) : images;',
-         'return reviewing && !web ? images.filter(item => state.has(item.id)) : images;'),
+         '''if (reviewing && !web) return images.filter(item => state.has(item.id));
+    return web?.rework ? images.filter(item => !acceptedIds.has(item.id)) : images;'''),
+        ('  const groups = () =>', '  const acceptedIds = new Set(web?.acceptedIds);\n  const groups = () =>'),
+        ('''const mark = reviewing ? (status === "accepted" ? " ✓" : status === "changes_requested" ? " ↺" : " ○")
+        : value?.reviewed ? " ✓" : "";''', '''const mark = reviewing || web?.review ? (status === "accepted" ? " ✓" : status === "changes_requested" ? " ×" : " ○")
+        : value?.reviewed ? " ✓" : web?.rework ? " ×" : "";'''),
+        ('    if (reviewing) {\n      const accepted', '    if (reviewing || web?.review) {\n      const accepted'),
+        ('    canvas.height = Math.round(size[1] * scale);', '    canvas.height = Math.round(size[1] * scale);\n    fitMap();'),
+        ('      const { target, pixels, width, height } = readImagePixels();', '''      const hole = geometry.holeAt(neighbors, point);
+      if (hole && !neighbors.some(contour => geometry.contains(contour, point))) {
+        const boundary = { label: $("kind").value, clipped: false, points: structuredClone(hole) };
+        suggestion = geometry.subtractOccupied(boundary, neighbors).find(part =>
+          geometry.contains(part, point) && validContour(part, size)) ?? null;
+        if (suggestion) {
+          message("Контур повторяет границу вырезанного просвета. Проверь и прими его.");
+          draw();
+          return;
+        }
+      }
+      const { target, pixels, width, height } = readImagePixels();'''),
+        ('      const shapes = geometry.polygonsFromMask(selectedPixels, width, height, size);',
+         '      const padded = annotationRegions.extendToBoundaries(selectedPixels, excluded, width, height);\n      const shapes = geometry.polygonsFromMask(padded, width, height, size);'),
+        ('''        const simpler = simplifyContour(candidate, size, neighbors, 1.25 * Math.max(size[0] / width, size[1] / height));
+        const parts = validContour(simpler, size) ? geometry.subtractOccupied(simpler, neighbors) : [];
+        if (parts.length === 1 && validContour(parts[0], size) && firstConflict(parts[0], neighbors) === -1) {
+          suggestion = parts[0];
+        }''', '''        const smoother = simplifyContour(candidate, size, [], 1.6 * Math.max(size[0] / width, size[1] / height));
+        const parts = validContour(smoother, size) ? geometry.subtractOccupied(smoother, neighbors) : [];
+        suggestion = parts.find(part => geometry.contains(part, point) && validContour(part, size) &&
+          firstConflict(part, neighbors) === -1) ?? null;'''),
         ('const storageKey = "agrovision-labels-" + catalog.id;',
          'const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;'),
         ('function persist() {\n    try {', 'function persist() {\n    if (readOnly) return;\n    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }\n    try {'),
@@ -263,7 +313,8 @@ def sync(checkout, root):
   }
 
   function draw() {
-    if (web?.feedbackOnly) refreshFeedbackPicker();'''),
+    if (web?.feedbackOnly) refreshFeedbackPicker();
+    $("kind").style.color = LABELS[$("kind").value][1];'''),
         ('      imageLoaded = true;\n      draw();', '      imageLoaded = true;\n      web?.trackScene?.(item.id);\n      draw();'),
         ('    $("imageDetails").textContent = item?.series', '''    if ($("reviewDuration") && web?.review) {
       const ms = web.sceneTime?.[item?.id];
@@ -307,7 +358,34 @@ def sync(checkout, root):
   }
 
   function selectVertex(point, insert,'''),
-        ('  zoom.onchange = () => {\n', '  zoom.onchange = () => {\n    interactions?.reset();\n'),
+        ('''  zoom.onchange = () => {
+    canvas.style.width = training ? `calc(var(--training-map-size) * ${Number(zoom.value) / 100})` : zoom.value + "%";
+  };''', '''  function fitMap() {
+    if (training) return;
+    const bounds = viewport.getBoundingClientRect();
+    const height = Math.max(180, Math.min(0.72 * window.innerHeight, window.innerHeight - bounds.top - window.scrollY - 16));
+    const width = Math.min(bounds.width - 2, (height - 2) * canvas.width / canvas.height);
+    if (width <= 0) return;
+    viewport.style.maxHeight = Math.floor(height) + "px";
+    canvas.style.width = Math.floor(width * Number(zoom.value) / 100) + "px";
+    canvas.style.marginInline = "auto";
+  }
+  zoom.onchange = () => {
+    interactions?.reset();
+    if (training) canvas.style.width = `calc(var(--training-map-size) * ${Number(zoom.value) / 100})`;
+    else fitMap();
+  };
+  window.addEventListener("resize", fitMap);
+  for (const choice of $("kind").options) {
+    choice.textContent = "■ " + choice.textContent;
+    choice.style.color = LABELS[choice.value][1];
+  }
+  for (const button of document.querySelectorAll(".width-step")) button.onclick = () => {
+    const range = $(button.dataset.range);
+    if (Number(button.dataset.step) > 0) range.stepUp();
+    else range.stepDown();
+    range.dispatchEvent(new Event("input", { bubbles: true }));
+  };'''),
         ('''  viewport.addEventListener("wheel", event => {
     if (event.ctrlKey) {
       event.preventDefault();

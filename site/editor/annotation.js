@@ -235,10 +235,12 @@ function start(catalog, role, training = null, web = null) {
   const contourTool = () => holeFor < 0 && !markerTool() && $("tool").value === "contour";
   const formatPercent = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 
+  const acceptedIds = new Set(web?.acceptedIds);
   const groups = () => [...Array(Math.ceil(catalog.images.length / 10)).keys()].filter(slot => groupImages(slot).length);
   function groupImages(slot = group) {
     const images = catalog.images.slice(slot * 10, slot * 10 + 10);
-    return reviewing && !web ? images.filter(item => state.has(item.id)) : images;
+    if (reviewing && !web) return images.filter(item => state.has(item.id));
+    return web?.rework ? images.filter(item => !acceptedIds.has(item.id)) : images;
   }
   const activeId = () => groupImages()[index]?.id;
   const record = id => state.get(id) || modelDrafts.get(id) || training?.initial(id) || {
@@ -345,8 +347,8 @@ function start(catalog, role, training = null, web = null) {
     groupImages().forEach((item, slot) => {
       const value = state.get(item.id);
       const status = value?.qa_review?.status;
-      const mark = reviewing ? (status === "accepted" ? " ✓" : status === "changes_requested" ? " ↺" : " ○")
-        : value?.reviewed ? " ✓" : "";
+      const mark = reviewing || web?.review ? (status === "accepted" ? " ✓" : status === "changes_requested" ? " ×" : " ○")
+        : value?.reviewed ? " ✓" : web?.rework ? " ×" : "";
       option($("image"), slot, item.id + mark);
     });
     $("image").value = String(index);
@@ -371,7 +373,7 @@ function start(catalog, role, training = null, web = null) {
     $("feedback").className = needsWork ? "hint review-returned" : "hint";
     const feedbackTitle = verdict === "accepted" ? "Принято" : verdict === "changes_requested" ? "На доработку" : "Замечание проверки";
     $("feedback").textContent = feedback ? feedbackTitle + " · " + feedback : feedbackTitle;
-    if (reviewing) {
+    if (reviewing || web?.review) {
       const accepted = [...state.values()].filter(item => item.qa_review?.status === "accepted").length;
       $("progress").textContent = state.size ? "Принято " + accepted + " из " + state.size + "." : "";
     } else {
@@ -409,10 +411,18 @@ function start(catalog, role, training = null, web = null) {
     } catch (_) {
       sceneCoverage = null;
     }
-    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(sceneCoverage.percent) + "%" : "—";
-    $("coverageBar").value = sceneCoverage?.percent || 0;
-    $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
-      : sceneCoverage?.percent >= 95 ? "Цель 95% достигнута" : "Цель разметки — 95%";
+    const percent = sceneCoverage?.percent;
+    const target = web?.minimumCoverage;
+    const shown = target && percent < target ? Math.floor(percent * 10) / 10 : percent;
+    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(shown) + "%" : "—";
+    $("coverageBar").value = percent || 0;
+    if (target) {
+      $("coverageGoal").hidden = false;
+      $("coverageGoal").textContent = `Для отправки нужно не менее ${target}%`;
+    } else {
+      $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
+        : percent >= 95 ? "Цель 95% достигнута" : "Цель разметки — 95%";
+    }
     $("showUnmarked").disabled = !entry.id || !sceneCoverage;
     if (!sceneCoverage) return;
     for (const [label, [name, color]] of Object.entries(LABELS)) {
@@ -579,6 +589,7 @@ function start(catalog, role, training = null, web = null) {
 
   function draw() {
     if (web?.feedbackOnly) refreshFeedbackPicker();
+    $("kind").style.color = LABELS[$("kind").value][1];
     context.setTransform(canvas.width / size[0], 0, 0, canvas.height / size[1], 0, 0);
     context.clearRect(0, 0, ...size);
     const priorFeedback = web?.feedback?.get(activeId());
@@ -698,6 +709,7 @@ function start(catalog, role, training = null, web = null) {
     const scale = Math.max(1, 900 / Math.max(...size));
     canvas.width = Math.round(size[0] * scale);
     canvas.height = Math.round(size[1] * scale);
+    fitMap();
     $("imageTitle").textContent = item ? item.id + " · " + (names[item.country] || item.country) : "Открой JSON от разметчика";
     if ($("reviewDuration") && web?.review) {
       const ms = web.sceneTime?.[item?.id];
@@ -1092,6 +1104,17 @@ function start(catalog, role, training = null, web = null) {
         draw();
         return;
       }
+      const hole = geometry.holeAt(neighbors, point);
+      if (hole && !neighbors.some(contour => geometry.contains(contour, point))) {
+        const boundary = { label: $("kind").value, clipped: false, points: structuredClone(hole) };
+        suggestion = geometry.subtractOccupied(boundary, neighbors).find(part =>
+          geometry.contains(part, point) && validContour(part, size)) ?? null;
+        if (suggestion) {
+          message("Контур повторяет границу вырезанного просвета. Проверь и прими его.");
+          draw();
+          return;
+        }
+      }
       const { target, pixels, width, height } = readImagePixels();
       const excluded = selectionMask(target, neighbors);
       const x = Math.min(width - 1, Math.floor(point[0] * width / size[0]));
@@ -1104,16 +1127,16 @@ function start(catalog, role, training = null, web = null) {
       }
       const selectedPixels = annotationRegions.flood(pixels, width, height, seed, excluded,
         Number($("colorTolerance").value));
-      const shapes = geometry.polygonsFromMask(selectedPixels, width, height, size);
+      const padded = annotationRegions.extendToBoundaries(selectedPixels, excluded, width, height);
+      const shapes = geometry.polygonsFromMask(padded, width, height, size);
       if (shapes.length === 1) {
         const [outline, ...holes] = shapes[0];
         const candidate = { label: $("kind").value, clipped: false, points: outline.slice(0, -1) };
         if (holes.length) candidate.holes = holes.map(ring => ring.slice(0, -1));
-        const simpler = simplifyContour(candidate, size, neighbors, 1.25 * Math.max(size[0] / width, size[1] / height));
-        const parts = validContour(simpler, size) ? geometry.subtractOccupied(simpler, neighbors) : [];
-        if (parts.length === 1 && validContour(parts[0], size) && firstConflict(parts[0], neighbors) === -1) {
-          suggestion = parts[0];
-        }
+        const smoother = simplifyContour(candidate, size, [], 1.6 * Math.max(size[0] / width, size[1] / height));
+        const parts = validContour(smoother, size) ? geometry.subtractOccupied(smoother, neighbors) : [];
+        suggestion = parts.find(part => geometry.contains(part, point) && validContour(part, size) &&
+          firstConflict(part, neighbors) === -1) ?? null;
       }
     } catch (_) {
       suggestion = null;
@@ -1384,9 +1407,31 @@ function start(catalog, role, training = null, web = null) {
   }
   $("prev").onclick = () => navigate(-1);
   $("next").onclick = () => navigate(1);
+  function fitMap() {
+    if (training) return;
+    const bounds = viewport.getBoundingClientRect();
+    const height = Math.max(180, Math.min(0.72 * window.innerHeight, window.innerHeight - bounds.top - window.scrollY - 16));
+    const width = Math.min(bounds.width - 2, (height - 2) * canvas.width / canvas.height);
+    if (width <= 0) return;
+    viewport.style.maxHeight = Math.floor(height) + "px";
+    canvas.style.width = Math.floor(width * Number(zoom.value) / 100) + "px";
+    canvas.style.marginInline = "auto";
+  }
   zoom.onchange = () => {
     interactions?.reset();
-    canvas.style.width = training ? `calc(var(--training-map-size) * ${Number(zoom.value) / 100})` : zoom.value + "%";
+    if (training) canvas.style.width = `calc(var(--training-map-size) * ${Number(zoom.value) / 100})`;
+    else fitMap();
+  };
+  window.addEventListener("resize", fitMap);
+  for (const choice of $("kind").options) {
+    choice.textContent = "■ " + choice.textContent;
+    choice.style.color = LABELS[choice.value][1];
+  }
+  for (const button of document.querySelectorAll(".width-step")) button.onclick = () => {
+    const range = $(button.dataset.range);
+    if (Number(button.dataset.step) > 0) range.stepUp();
+    else range.stepDown();
+    range.dispatchEvent(new Event("input", { bubbles: true }));
   };
   const interactions = window.annotationEditorInteractions?.({
     canvas, viewport, zoom, isDragging: () => Boolean(drag), menuFor: contourMenu,
@@ -1703,7 +1748,7 @@ function start(catalog, role, training = null, web = null) {
 }
 
 if (typeof document === "undefined") {
-  module.exports = { validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
+  module.exports = { frameSize, validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
 } else {
   const web = window.agroWeb;
   if (web?.catalog || typeof ANNOTATION_CATALOG !== "undefined") {

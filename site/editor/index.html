@@ -110,11 +110,15 @@
         <output id="colorToleranceValue" for="colorTolerance">32</output>
       </div>
       <div class="row annotation-only" id="pencilTool" hidden><label for="pencilWidth">Толщина карандаша</label>
+        <button type="button" class="width-step" data-range="pencilWidth" data-step="-1" aria-label="Уменьшить толщину карандаша">−</button>
         <input id="pencilWidth" type="range" min="1" max="12" value="3">
+        <button type="button" class="width-step" data-range="pencilWidth" data-step="1" aria-label="Увеличить толщину карандаша">+</button>
         <output id="pencilWidthValue" for="pencilWidth">3 пикс.</output>
       </div>
       <div class="row annotation-only" id="roadTool" hidden><label for="width">Толщина маркера</label>
+        <button type="button" class="width-step" data-range="width" data-step="-1" aria-label="Уменьшить толщину маркера">−</button>
         <input id="width" type="range" min="1" max="30" value="5">
+        <button type="button" class="width-step" data-range="width" data-step="1" aria-label="Увеличить толщину маркера">+</button>
         <output id="widthValue" for="width">5 пикс.</output>
       </div>
       <p class="hint" id="drawingHint"></p>

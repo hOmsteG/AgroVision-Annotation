@@ -5,7 +5,8 @@ const roleNames = { admin: 'Администратор', reviewer: 'Провер
 const stateNames = { available: 'Доступна', working: 'В работе', submitted: 'На проверке', returned: 'На доработку', accepted: 'Принята' };
 const apiBase = window.AGRO_API;
 const sessionKey = 'agrovision-annotation/session/' + apiBase;
-let token = '', user, tab = '', editor, noticeTimer, notices = [], navigation = 0;
+const formatSeeds = new Intl.NumberFormat('ru-RU');
+let token = '', user, tab = '', editor, noticeTimer, notices = [], navigation = 0, activeGroupLimit = 5;
 const configured = typeof apiBase === 'string' && (apiBase === '' && ['localhost', '127.0.0.1'].includes(location.hostname) ||
   apiBase.startsWith('https://'));
 
@@ -18,11 +19,11 @@ function node(tag, text = '', className = '') {
 
 function notice(message, error = false) {
   const feedback = $('status');
-  feedback.textContent = message;
+  $('statusText').textContent = message;
   feedback.classList.toggle('error', error);
   feedback.hidden = !message;
   clearTimeout(noticeTimer);
-  if (message && !error) noticeTimer = setTimeout(() => { feedback.hidden = true; }, 4500);
+  if (message) noticeTimer = setTimeout(() => notice(''), error ? 8000 : 4500);
 }
 
 async function send(path, method = 'GET', data, raw = false, keepalive = false) {
@@ -34,6 +35,10 @@ async function send(path, method = 'GET', data, raw = false, keepalive = false) 
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw Object.assign(new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.'), { status: response.status });
+  }
+  if (path === '/api/groups' && method === 'GET') {
+    const limit = Number(response.headers.get('X-Active-Group-Limit'));
+    if (Number.isInteger(limit) && limit > 0) activeGroupLimit = limit;
   }
   return raw ? response.blob() : response.json();
 }
@@ -83,8 +88,19 @@ function setUser(account) {
   if (!user) return;
   $('profileName').textContent = user.name;
   $('profileRole').textContent = roleNames[user.role];
+  showBalance(user.balance);
   showNav();
   if (!user.change_password) void go(user.role === 'annotator' && !user.trained ? 'training' : 'groups');
+}
+
+function showBalance(balance) {
+  const profile = $('profileBalance');
+  profile.hidden = !Number.isInteger(balance);
+  if (profile.hidden) return;
+  const total = formatSeeds.format(balance);
+  $('profileSeedCount').textContent = total;
+  profile.setAttribute('aria-label', `Баланс семян: ${total}`);
+  profile.title = `Баланс семян: ${total}`;
 }
 
 function setToken(value) {
@@ -114,8 +130,9 @@ async function restoreSession() {
 async function updateNotices() {
   if (!token || !user || user.change_password) return;
   const observer = token;
-  const { items: result, unread: count } = await send('/api/notifications?summary=1');
+  const { items: result, unread: count, balance } = await send('/api/notifications?summary=1');
   if (token !== observer) return;
+  showBalance(balance);
   const incoming = notices[0]?.id !== result[0]?.id;
   notices = result;
   $('unread').textContent = count;
@@ -151,22 +168,23 @@ function tile(title, description, actions) {
 function showGroups(groups) {
   const annotate = user.role === 'annotator';
   const work = annotate && tab === 'work';
+  const active = annotate ? groups.filter(item => item.status !== 'available') : [];
+  const atLimit = active.length >= activeGroupLimit;
   const title = work ? 'В работе' : annotate ? 'Группы снимков' : 'Очередь проверки';
-  const description = work ? '' : annotate ? 'Можно взять одну группу. Следующая станет доступна после приёмки.' : 'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.';
+  const description = annotate ? `Занято ${active.length} из ${activeGroupLimit} мест. Группы на проверке учитываются.` :
+    'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.';
   pane(title, description);
   if (annotate && !user.trained) {
     $('main').append(tile('Сначала пройди обучение', 'После итогового задания откроется очередь групп.', [button('К обучению', () => go('training'), true)]));
     return;
   }
-  const current = annotate && (groups.find(item => ['working', 'returned'].includes(item.status)) ||
-    groups.find(item => item.status === 'submitted'));
-  if (annotate && !work && current) {
-    $('main').append(tile('Есть текущая группа', `${current.name} · ${stateNames[current.status]}`,
+  if (annotate && !work && active.length) {
+    $('main').append(tile('Твои группы', atLimit ? 'Чтобы взять новую группу, дождись приёмки одной из текущих.' : '',
       [button('Перейти в «В работе»', () => go('work'))]));
   }
   const rows = node('div', '', 'table');
   const acceptedRows = [];
-  const listed = annotate ? (work ? groups.filter(item => item.status !== 'available') :
+  const listed = annotate ? (work ? active :
     groups.filter(item => item.status === 'available').sort((first, second) => Number(second.practice) - Number(first.practice))) : groups;
   for (const group of listed) {
     const status = node('span', stateNames[group.status], 'tag ' + group.status);
@@ -184,7 +202,7 @@ function showGroups(groups) {
           await send('/api/groups/' + group.id + '/claim', 'POST');
           await openEditor(group.id);
         }, true);
-        claim.disabled = Boolean(current);
+        claim.disabled = atLimit;
         actions.push(claim);
       } else if (group.status === 'submitted' || annotate) {
         actions.push(button(group.status === 'submitted' ? 'Проверить' : 'Открыть', () => openEditor(group.id), true));
@@ -304,7 +322,8 @@ async function openEditor(id) {
   const workTime = info.review ? null : trackWorkTime(data => send('/api/groups/' + id + '/time', 'POST', data, false, true));
   let pending = null, timer, saving, ending = false;
   const project = { catalog: info.catalog, annotations: info.annotations, review: info.review,
-    sceneTime: info.sceneTime, trackScene: workTime?.select,
+    sceneTime: info.sceneTime, trackScene: workTime?.select, minimumCoverage: info.minimumCoverage,
+    rework: info.rework, acceptedIds: info.acceptedIds,
     image: async path => URL.createObjectURL(await send(path, 'GET', undefined, true)),
     feedback: new Map((info.annotations?.images || []).map(item => [item.id, item])),
     save(annotations) {
@@ -339,7 +358,10 @@ async function openEditor(id) {
   async function finish(verdict) {
     const annotations = project.collect();
     const isReturn = verdict === 'returned';
-    if (isReturn && !reviewNote.value.trim()) throw new Error('Напиши, что нужно исправить во всей группе.');
+    if (isReturn && !reviewNote.value.trim()) {
+      reviewNote.focus();
+      throw new Error('Напиши, что нужно исправить во всей группе.');
+    }
     if (!confirm(isReturn ? 'Вернуть группу разметчику?' : verdict ? 'Принять всю группу?' : 'Отправить группу на проверку?')) return;
     ending = true;
     frame.inert = true;
@@ -474,6 +496,33 @@ function confirmTypedAction({ title, label, expected, hint, command, targetTab, 
   dialog.showModal();
 }
 
+function editBalance(account, operation, title) {
+  const dialog = $('balanceDialog');
+  const form = $('balanceForm');
+  const amount = $('balanceAmount');
+  const error = $('balanceError');
+  const submit = form.querySelector('button.primary');
+  $('balanceTitle').textContent = title;
+  $('balanceCurrent').textContent = `${account.name} · Сейчас ${formatSeeds.format(account.balance)} семян`;
+  amount.min = operation === 'set' ? '0' : '1';
+  amount.value = operation === 'set' ? account.balance : '';
+  error.hidden = true;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await send('/api/accounts/' + account.id + '/balance', 'PATCH', { operation, amount: amount.valueAsNumber });
+      dialog.close();
+      await go('accounts');
+      notice('Баланс обновлён.');
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    } finally { submit.disabled = false; }
+  };
+  dialog.showModal();
+}
+
 function showAccounts(accounts) {
   pane('Аккаунты', 'Создавай аккаунты, меняй роли и блокируй доступ.');
   $('main').append($('accountsTemplate').content.cloneNode(true));
@@ -528,6 +577,17 @@ function showAccounts(accounts) {
       editor.append(remove);
     }
     const training = account.role === 'annotator' ? (account.trained ? ' · Курс пройден' : ' · Курс ещё не пройден') : '';
+    if (Number.isInteger(account.balance)) {
+      const wallet = node('div', '', 'account-balance');
+      wallet.append(node('span', `🌱 ${formatSeeds.format(account.balance)}`, 'seed-balance'));
+      for (const [icon, operation, label] of [['+', 'add', 'Добавить семена'], ['−', 'subtract', 'Вычесть семена'], ['✎', 'set', 'Изменить баланс']]) {
+        const control = button(icon, () => editBalance(account, operation, label));
+        control.title = label;
+        control.setAttribute('aria-label', label);
+        wallet.append(control);
+      }
+      editor.append(wallet);
+    }
     $('accountList').append(tile(account.login, roleNames[account.role] + training, [editor]));
   }
 }
@@ -596,8 +656,10 @@ $('logout').onclick = async () => {
 
 $('nav').onclick = event => { if (event.target.closest('button')) void go(event.target.closest('button').dataset.tab); };
 $('notificationsButton').onclick = () => go('notifications');
+$('dismissStatus').onclick = () => notice('');
 $('secretDialog').addEventListener('close', () => { $('oneTimePassword').textContent = ''; });
 $('cancelAction').onclick = () => $('confirmActionDialog').close();
+$('cancelBalance').onclick = () => $('balanceDialog').close();
 window.addEventListener('beforeunload', event => { if (editor?.changed()) { event.preventDefault(); event.returnValue = ''; } });
 setInterval(() => void updateNotices().catch(() => {}), 25000);
 if (!configured) {

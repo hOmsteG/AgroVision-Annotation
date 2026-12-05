@@ -24,6 +24,9 @@ form {display:grid;gap:.85rem}
 .brand {font-weight:700}
 .brand-icon {display:block;width:2.35rem;height:2.35rem;flex:none}
 .profile>div {text-align:right}
+.seed-balance {display:inline-flex;align-items:center;gap:.35rem;background:#22382e;color:#c1e7ad;border:1px solid #415b49;border-radius:.5rem;padding:.22rem .5rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.account-balance {display:flex;align-items:center;gap:.25rem}
+.account-balance button {min-width:2.1rem;padding:.28rem .45rem}
 .profile-icon {position:relative;display:grid;place-items:center;width:2.45rem;min-width:2.45rem;padding:.4rem}
 .profile-icon[aria-current="page"] {background:#2c4237;border-color:#547864}
 .bell {position:relative;width:.82rem;height:.85rem;border:1.6px solid currentColor;border-radius:50% 50% .12rem .12rem;transform:translateY(-.04rem)}
@@ -62,8 +65,10 @@ form {display:grid;gap:.85rem}
 .tag.submitted {border-color:#6081a0;color:#c3dcff;background:#263c50}
 .beta {background:#804315;color:#fff0dc;font-size:.75rem;font-weight:750;line-height:1.15;padding:.12rem .32rem;border-radius:.25rem;white-space:nowrap}
 #unread {position:absolute;right:-.33rem;bottom:-.26rem;min-width:1.15rem;height:1.15rem;display:grid;place-items:center;padding:0 .23rem;border-radius:1rem;border:1px solid #121a17;background:#d73d49;color:white;font-size:.7rem;font-weight:750;line-height:1}
-.feedback {position:fixed;z-index:2;bottom:1rem;right:1rem;max-width:min(32rem,90vw);padding:.7rem 1rem;border:1px solid #698674;background:#22382e;border-radius:.55rem;box-shadow:0 8px 24px #0008}
+.feedback {position:fixed;z-index:2;bottom:1rem;right:1rem;display:flex;align-items:start;gap:.65rem;max-width:min(32rem,90vw);padding:.7rem .8rem .7rem 1rem;border:1px solid #698674;background:#22382e;border-radius:.55rem;box-shadow:0 8px 24px #0008}
 .feedback.error {border-color:#bc826f;background:#402a26}
+#statusText {overflow-wrap:anywhere}
+#dismissStatus {padding:0 .3rem;line-height:1.2;border-color:transparent;background:transparent;font-size:1.2rem}
 .new-account {padding:1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.65rem}
 #newAccount,.account-edit {display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
 .account-edit .account-active {justify-items:center}

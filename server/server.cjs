@@ -2,14 +2,16 @@ const http = require('node:http');
 const fs = require('node:fs');
 const { isIP } = require('node:net');
 const path = require('node:path');
-const { openStore, Problem } = require('./store.cjs');
-const { readAnnotations } = require('../site/editor/annotation.js');
-const { interiorsOverlap } = require('../site/editor/geometry.js');
+const { openStore, Problem, MAX_ACTIVE_GROUPS } = require('./store.cjs');
+const { readAnnotations, frameSize } = require('../site/editor/annotation.js');
+const { coverage, interiorsOverlap } = require('../site/editor/geometry.js');
 const grade = require('./grade.cjs');
 const { restoreAnswers } = require('../site/quick/questions.js');
 
 const root = path.resolve(__dirname, '../site');
 const schema = 'agrovision-field-annotations-v1';
+const MIN_SUBMIT_COVERAGE = 90;
+const percentFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const media = { '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
 
 function json(response, value, status = 200) {
@@ -47,7 +49,7 @@ function annotationBundle(group, images, review = false) {
   return result;
 }
 
-function normalize(group, bundle, review, requireReady = false) {
+function normalize(group, bundle, review, requireReady = false, accepted = new Map()) {
   const byId = new Map(group.images.map(item => [item.id, item]));
   try {
     const records = [...readAnnotations(bundle, group.package, byId).values()];
@@ -66,6 +68,17 @@ function normalize(group, bundle, review, requireReady = false) {
       }
     }
     if (requireReady && records.length !== byId.size) throw new Error('Отметь готовыми все снимки группы.');
+    if (requireReady) {
+      const missing = [];
+      for (const record of records) {
+        if (accepted.has(record.id)) continue;
+        let percent;
+        try { ({ percent } = coverage(record.polygons, frameSize(byId.get(record.id)))); }
+        catch { throw new Error(`Не удалось посчитать покрытие снимка ${record.id}. Проверь его контуры.`); }
+        if (percent < MIN_SUBMIT_COVERAGE) missing.push(`${record.id} (${percentFormat.format(Math.floor(percent * 10) / 10)}%)`);
+      }
+      if (missing.length) throw new Error(`Для отправки нужно минимум ${MIN_SUBMIT_COVERAGE}% на каждом снимке. Доработай ${missing.join(', ')}.`);
+    }
     return annotationBundle(group, records, review);
   } catch (error) { throw new Problem(400, error.message); }
 }
@@ -141,6 +154,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   };
   const dataOf = group => JSON.parse(group.draft ?? 'null');
   const reviewOf = group => JSON.parse(group.review ?? 'null');
+  const acceptedFrames = row => new Map((reviewOf(row)?.images ?? []).filter(item => item.qa_review?.status === 'accepted')
+    .map(item => [item.id, item]));
   function getListItem(row, user) {
     const { name, images } = getMeta(row.id);
     return { id: row.id, name, status: row.status, updated: row.updated, size: images.length, practice: Boolean(row.practice),
@@ -157,7 +172,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     const meta = getMeta(row.id);
     const refs = meta.images.map(item => ({ ...item, image: `/api/image/groups/${row.id}/${encodeURIComponent(item.id)}` }));
     const annotations = review || readOnly ? (reviewOf(row) || dataOf(row)) : dataOf(row);
-    if (own && row.status === 'returned' && annotations) {
+    const rework = own && row.status === 'returned';
+    if (rework && annotations) {
       const notes = new Map(reviewOf(row)?.images.map(item => [item.id, item]));
       for (const item of annotations.images) {
         const verdict = notes.get(item.id);
@@ -170,7 +186,9 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     return { catalog: { id: meta.package, previous_id: meta.legacy, images: refs, modelDraft: review || readOnly ? undefined : meta.draft },
       annotations, revision: row.revision, review, readOnly, canEditFeedback: canEditFeedback(user, row), name: meta.name, status: row.status,
-      writable: !readOnly && (review || Boolean(own && ['working', 'returned'].includes(row.status))), note: row.note };
+      writable: !readOnly && (review || Boolean(own && ['working', 'returned'].includes(row.status))), note: row.note,
+      minimumCoverage: own ? MIN_SUBMIT_COVERAGE : undefined,
+      rework, acceptedIds: rework ? [...acceptedFrames(row).keys()] : undefined };
   }
 
   async function route(request, response, url) {
@@ -212,8 +230,14 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     if (user.change_password) throw new Problem(403, 'Сначала смени временный пароль.');
 
     if (section === 'accounts' && user.role === 'admin') {
-      if (method === 'GET') return json(response, db.prepare('SELECT id,login,name,role,active,trained FROM users WHERE deleted_at IS NULL ORDER BY id').all());
+      if (method === 'GET') {
+        const accounts = db.prepare('SELECT id,login,name,role,active,trained FROM users WHERE deleted_at IS NULL ORDER BY id').all();
+        return json(response, accounts.map(account => account.role === 'annotator' ? { ...account, balance: store.balance(account.id) } : account));
+      }
       if (method === 'POST') return json(response, store.addUser(await body(request, 8192)), 201);
+      if (method === 'PATCH' && action === 'balance' && /^\d+$/.test(id)) {
+        return json(response, store.changeBalance(user, Number(id), await body(request, 512)));
+      }
       if (method === 'PATCH' && /^\d+$/.test(id)) return json(response, store.accountUpdate(user, Number(id), await body(request, 8192)));
       if (method === 'DELETE' && /^\d+$/.test(id)) {
         const { login } = await body(request, 512);
@@ -241,7 +265,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
           .map(item => ({ ...item, group: getMeta(item.group_id).name }));
         if (url.searchParams.get('summary') !== '1') return json(response, items);
         const { unread } = db.prepare('SELECT count(*) AS unread FROM notifications WHERE receiver=? AND seen=0').get(user.id);
-        return json(response, { items, unread });
+        return json(response, { items, unread, balance: user.balance });
       }
       if (method === 'POST') {
         db.prepare('UPDATE notifications SET seen=1 WHERE receiver=?').run(user.id);
@@ -250,6 +274,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     if (section === 'groups') {
       if (method === 'GET' && !id) {
+        response.setHeader('X-Active-Group-Limit', String(MAX_ACTIVE_GROUPS));
+        response.setHeader('Access-Control-Expose-Headers', 'X-Active-Group-Limit');
         if (user.role === 'annotator' && !user.trained) return json(response, []);
         const base = 'SELECT g.*,u.name AS owner_name FROM groups g LEFT JOIN users u ON u.id=g.owner';
         const rows = canReview(user) ? db.prepare(base + (user.role === 'admin'
@@ -266,7 +292,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         const current = store.group(group.id);
         if (current.owner === user.id && ['working', 'returned'].includes(current.status)) {
           const images = new Map((dataOf(current)?.images ?? []).map(item => [item.id, item]));
-          for (const item of annotations.images) images.set(item.id, item);
+          const accepted = current.status === 'returned' ? acceptedFrames(current) : new Map();
+          for (const item of annotations.images) if (!accepted.has(item.id)) images.set(item.id, item);
           const merged = annotationBundle(group, [...images.values()]);
           store.writeGroup(current, user, { draft: JSON.stringify(merged) });
         } else {
@@ -333,22 +360,34 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       if (input.revision !== current.revision) throw new Problem(409, 'Группа изменилась в другом окне. Открой её заново.');
       if (action === 'submit' && work.review || action === 'review' && !work.review) throw new Problem(403, 'Действие недоступно.');
       if (action === 'review' && !['accepted', 'returned'].includes(input.verdict)) throw new Problem(400, 'Выбери решение по группе.');
+      const accepted = work.rework ? acceptedFrames(current) : new Map();
+      if (accepted.size && Array.isArray(input.annotations?.images)) {
+        input.annotations.images = [...input.annotations.images.filter(item => !accepted.has(item?.id)), ...structuredClone([...accepted.values()])];
+      }
       const normalized = input.annotations?.images?.length === 0 && action === 'draft' && !work.review
-        ? annotationBundle(meta, []) : normalize(meta, input.annotations, work.review, action === 'submit');
+        ? annotationBundle(meta, []) : normalize(meta, input.annotations, work.review, action === 'submit', accepted);
       const serialized = JSON.stringify(normalized);
       const saved = work.review ? { review: serialized } : { draft: serialized };
-      if (action === 'submit') Object.assign(saved, { status: 'submitted', review: null, note: '', kind: 'submitted' });
+      if (action === 'submit') {
+        const carriedReview = accepted.size ? JSON.stringify(annotationBundle(meta,
+          normalized.images.map(item => accepted.get(item.id) ?? item), true)) : null;
+        Object.assign(saved, { status: 'submitted', review: carriedReview, note: '', kind: 'submitted' });
+      }
       if (action === 'review') {
         const note = typeof input.note === 'string' ? input.note.trim() : '';
         if (note.length > 1000 || input.verdict === 'returned' && !note) throw new Problem(400, 'Впиши замечание к группе до 1000 символов.');
-        if (input.verdict === 'accepted' && (normalized.images.length !== meta.images.length ||
-          normalized.images.some(item => item.qa_review?.status !== 'accepted'))) {
+        const rewardScenes = normalized.images.filter(item => item.qa_review?.status === 'accepted').map(item => item.id);
+        const allAccepted = rewardScenes.length === meta.images.length;
+        if (input.verdict === 'accepted' && !allAccepted) {
           throw new Problem(400, 'Сначала прими каждый снимок в редакторе проверки.');
         }
-        Object.assign(saved, { status: input.verdict, note, kind: input.verdict });
+        if (input.verdict === 'returned' && allAccepted) throw new Problem(400, 'Все снимки приняты. Нажми «Принять группу».');
+        Object.assign(saved, { status: input.verdict, note, kind: input.verdict, rewardScenes });
         if (input.verdict === 'returned') {
           // Keep reviewer corrections when the group reopens for its annotator.
-          saved.draft = JSON.stringify(normalize(meta, structuredClone(normalized), false));
+          const returned = structuredClone(normalized);
+          for (const item of returned.images) if (item.qa_review?.status !== 'accepted') item.reviewed = false;
+          saved.draft = JSON.stringify(normalize(meta, returned, false));
         }
       }
       const updated = store.writeGroup(current, user, saved);
