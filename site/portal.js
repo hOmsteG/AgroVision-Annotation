@@ -57,7 +57,9 @@ function showNav() {
   nav.querySelector('[data-tab=accounts]').hidden = user.role !== 'admin';
   nav.querySelector('[data-tab=training]').hidden = !needsTraining;
   nav.querySelector('[data-tab=work]').hidden = !annotate || needsTraining;
-  nav.querySelector('[data-tab=quick]').disabled = needsTraining;
+  const quick = nav.querySelector('[data-tab=quick]');
+  quick.hidden = user.role === 'admin';
+  quick.disabled = needsTraining;
   $('notificationsButton').hidden = Boolean(user.change_password);
 }
 

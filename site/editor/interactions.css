@@ -1,0 +1,17 @@
+.contour-menu {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  min-width: 168px;
+  max-width: calc(100vw - 12px);
+  padding: 4px;
+  border: 1px solid #53647c;
+  border-radius: 8px;
+  background: #202832;
+  box-shadow: 0 6px 20px #0008;
+  font-size: 13px;
+}
+.contour-menu-title { padding: 3px 7px; color: #c7cfda; font-weight: 600; }
+.contour-menu button { padding: 5px 7px; text-align: left; border: 0; border-radius: 4px; background: none; }
+.contour-menu button:hover, .contour-menu button:focus-visible { background: #37485f; }
+.contour-menu button.danger { color: #ffc4b8; }

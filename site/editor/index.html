@@ -53,6 +53,7 @@
     }
     @media(max-width: 850px) { main { grid-template-columns: 1fr; } body { padding: 12px; } }
   </style>
+  <link rel="stylesheet" href="interactions.css">
 </head>
 <body data-role="annotation">
   <h1 id="pageTitle">Разметка полей</h1>
@@ -71,7 +72,7 @@
         <button id="prev" title="Предыдущий снимок">←</button>
         <label for="image">Снимок</label><select id="image"></select>
         <button id="next" title="Следующий снимок">→</button>
-        <label for="zoom">Масштаб</label><select id="zoom"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option></select>
+        <label for="zoom">Масштаб</label><select id="zoom"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>
       </div>
       <div class="row" style="margin-top: 10px" aria-label="Действие на снимке">
         <div class="row annotation-only" id="modes">
@@ -158,6 +159,7 @@
   <script src="vendor/polygon-clipping.umd.min.js"></script>
   <script src="geometry.js"></script>
   <script src="regions.js"></script>
+  <script src="interactions.js"></script>
   <script src="annotation.js"></script>
 </body>
 </html>

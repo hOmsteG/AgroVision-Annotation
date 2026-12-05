@@ -217,8 +217,7 @@ function start(catalog, role, training = null, web = null) {
   let noteDrafts = new Map();
   let size = LEGACY_SIZE;
   const displayUnit = () => size[0] / LEGACY_SIZE[0];
-  const markerTool = () => holeFor < 0 && ($("kind").value === "road" ||
-    ($("kind").value === "water" && $("tool").value === "marker"));
+  const markerTool = () => holeFor < 0 && isMarkerLabel($("kind").value) && $("tool").value === "marker";
   const fillTool = () => holeFor < 0 && !markerTool() && $("tool").value === "fill";
   const contourTool = () => holeFor < 0 && !markerTool() && $("tool").value === "contour";
   const formatPercent = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
@@ -307,6 +306,17 @@ function start(catalog, role, training = null, web = null) {
     $("group").disabled = !groups().length;
   }
 
+  function removeContour(at) {
+    if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+    const entry = active();
+    const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
+    if (selected === at) selected = -1;
+    else if (selected > at) selected--;
+    message("Контур удалён.");
+    changed(updated);
+    refreshList(); draw();
+  }
+
   function refreshList() {
     const entry = active();
     training?.sceneChanged(entry);
@@ -366,16 +376,7 @@ function start(catalog, role, training = null, web = null) {
         const remove = document.createElement("button");
         remove.textContent = "Удалить";
         remove.setAttribute("aria-label", "Удалить контур " + (at + 1));
-        remove.onclick = () => {
-          if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
-          const entry = active();
-          const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
-          if (selected === at) selected = -1;
-          else if (selected > at) selected--;
-          message("Контур удалён.");
-          changed(updated);
-          refreshList(); draw();
-        };
+        remove.onclick = () => removeContour(at);
         row.append(remove);
       }
       $("objects").append(row);
@@ -536,9 +537,7 @@ function start(catalog, role, training = null, web = null) {
     context.clearRect(0, 0, ...size);
     const marks = active().review_marks || web?.feedback?.get(activeId())?.review_marks || [];
     const drawingMode = mode === "draw" || holeFor >= 0;
-    const road = holeFor < 0 && $("kind").value === "road";
-    const markerAvailable = holeFor < 0 && (road || $("kind").value === "water");
-    if (drawingMode && road) $("tool").value = "marker";
+    const markerAvailable = holeFor < 0 && isMarkerLabel($("kind").value);
     if (drawingMode && !markerAvailable && $("tool").value === "marker") $("tool").value = "points";
     const marker = edit ? Boolean(edit.contour.stroke_width) : markerTool();
     const pencil = drawingMode && !marker && !edit && $("tool").value === "pencil";
@@ -558,7 +557,7 @@ function start(catalog, role, training = null, web = null) {
     $("pencilWidthValue").textContent = $("pencilWidth").value + " пикс.";
     $("kindLabel").hidden = $("kind").hidden = !(drawingMode || edit || copyingHole);
     $("kind").disabled = drawing.length > 0 || Boolean(suggestion) || holeFor >= 0 || Boolean(edit?.contour.stroke_width);
-    $("tool").disabled = $("drawingTool").hidden || Boolean(drag) || road || drawing.length > 0;
+    $("tool").disabled = $("drawingTool").hidden || Boolean(drag) || drawing.length > 0;
     $("clippedLabel").hidden = holeFor >= 0 || !(drawingMode || edit);
     $("drawingActions").hidden = !drawingMode || marker || Boolean(edit);
     $("editActions").hidden = !edit;
@@ -621,6 +620,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   function openImage() {
+    interactions?.reset();
     imageLoaded = false;
     currentImage = null;
     imagePixels = suggestion = regionRequest = coverageSource = activeCategory = null;
@@ -904,6 +904,32 @@ function start(catalog, role, training = null, web = null) {
       }
     });
     return edge >= 0 ? edge : inside;
+  }
+
+  function contourMenu(event) {
+    if (!imageLoaded || original || reviewing || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
+    const at = event ? hitContour(canvasPoint(event)) : selected;
+    const entry = active();
+    const contour = entry.polygons[at];
+    if (!contour) return null;
+    const action = run => () => {
+      if (activeId() === entry.id && active().polygons[at] === contour) run();
+    };
+    const select = next => {
+      setMode(next);
+      return mode === next && pick(at, next === "edit");
+    };
+    const actions = [
+      { label: "Выбрать контур", run: action(() => select("select")) },
+      { label: "Править контур", run: action(() => select("edit")) },
+    ];
+    if (!contour.stroke_width) actions.push({ label: "Вырезать просвет", run: action(() => {
+      if (select("select")) $("addHole").click();
+    }) });
+    actions.push({ label: "Удалить контур", danger: true, run: action(() => {
+      if (!edit || saveEdit()) removeContour(at);
+    }) });
+    return { title: LABELS[contour.label][0] + " · № " + (at + 1), actions };
   }
 
   function selectVertex(point, insert, rings = [edit.contour.points, ...(edit.contour.holes || [])],
@@ -1280,34 +1306,19 @@ function start(catalog, role, training = null, web = null) {
   $("prev").onclick = () => navigate(-1);
   $("next").onclick = () => navigate(1);
   zoom.onchange = () => {
+    interactions?.reset();
     canvas.style.width = training ? `calc(var(--training-map-size) * ${Number(zoom.value) / 100})` : zoom.value + "%";
   };
-  viewport.addEventListener("wheel", event => {
-    if (event.ctrlKey) {
-      event.preventDefault();
-      if (drag || !event.deltaY) return;
-      const index = Math.max(0, Math.min(zoom.options.length - 1,
-        zoom.selectedIndex - Math.sign(event.deltaY)));
-      if (zoom.selectedIndex === index) return;
-      const before = canvas.getBoundingClientRect();
-      const x = (event.clientX - before.left) / before.width;
-      const y = (event.clientY - before.top) / before.height;
-      zoom.selectedIndex = index;
-      zoom.onchange();
-      const after = canvas.getBoundingClientRect();
-      viewport.scrollLeft += after.left + x * after.width - event.clientX;
-      viewport.scrollTop += after.top + y * after.height - event.clientY;
-    } else if (event.shiftKey) {
-      event.preventDefault();
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
-      viewport.scrollLeft += (event.deltaX || event.deltaY) * unit;
-    }
-  }, { passive: false });
+  const interactions = window.annotationEditorInteractions?.({
+    canvas, viewport, zoom, isDragging: () => Boolean(drag), menuFor: contourMenu,
+  });
   $("kind").onchange = () => {
     regionRequest = null;
     if (edit && edit.contour.label !== $("kind").value) {
       remember(edit.history, structuredClone(edit.contour));
       edit.contour.label = $("kind").value;
+    } else if (!edit && mode === "draw" && !copyingHole && $("kind").value === "road") {
+      $("tool").value = "marker";
     }
     draw();
   };

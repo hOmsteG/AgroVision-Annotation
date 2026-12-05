@@ -20,6 +20,16 @@ def change(text, pairs):
     return text
 
 
+def editor_controls(html, prefix):
+    return change(html, [
+        ('</head>', f'  <link rel="stylesheet" href="{prefix}interactions.css">\n</head>'),
+        ('<option value="200">200%</option></select>',
+         '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
+        (f'  <script src="{prefix}annotation.js"></script>',
+         f'  <script src="{prefix}interactions.js"></script>\n  <script src="{prefix}annotation.js"></script>'),
+    ])
+
+
 def sync(checkout, root):
     sys.path.insert(0, str(checkout))
     from tools.annotation.training.package_training import stage_data
@@ -52,6 +62,99 @@ def sync(checkout, root):
          'const feedback = entry.qa_review ? entry.qa_review.note : entry.feedback_note || web?.feedback?.get(entry.id)?.feedback_note;'),
         ('const marks = active().review_marks || [];',
          'const marks = active().review_marks || web?.feedback?.get(activeId())?.review_marks || [];'),
+        ('''  const markerTool = () => holeFor < 0 && ($("kind").value === "road" ||
+    ($("kind").value === "water" && $("tool").value === "marker"));''',
+         '  const markerTool = () => holeFor < 0 && isMarkerLabel($("kind").value) && $("tool").value === "marker";'),
+        ('''    const road = holeFor < 0 && $("kind").value === "road";
+    const markerAvailable = holeFor < 0 && (road || $("kind").value === "water");
+    if (drawingMode && road) $("tool").value = "marker";''',
+         '    const markerAvailable = holeFor < 0 && isMarkerLabel($("kind").value);'),
+        (' || Boolean(drag) || road || drawing.length > 0;', ' || Boolean(drag) || drawing.length > 0;'),
+        ('''    if (edit && edit.contour.label !== $("kind").value) {
+      remember(edit.history, structuredClone(edit.contour));
+      edit.contour.label = $("kind").value;
+    }
+    draw();''', '''    if (edit && edit.contour.label !== $("kind").value) {
+      remember(edit.history, structuredClone(edit.contour));
+      edit.contour.label = $("kind").value;
+    } else if (!edit && mode === "draw" && !copyingHole && $("kind").value === "road") {
+      $("tool").value = "marker";
+    }
+    draw();'''),
+        ('''        remove.onclick = () => {
+          if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+          const entry = active();
+          const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
+          if (selected === at) selected = -1;
+          else if (selected > at) selected--;
+          message("Контур удалён.");
+          changed(updated);
+          refreshList(); draw();
+        };''', '        remove.onclick = () => removeContour(at);'),
+        ('  function refreshList() {', '''  function removeContour(at) {
+    if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+    const entry = active();
+    const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
+    if (selected === at) selected = -1;
+    else if (selected > at) selected--;
+    message("Контур удалён.");
+    changed(updated);
+    refreshList(); draw();
+  }
+
+  function refreshList() {'''),
+        ('  function openImage() {', '  function openImage() {\n    interactions?.reset();'),
+        ('  function selectVertex(point, insert,', '''  function contourMenu(event) {
+    if (!imageLoaded || original || reviewing || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
+    const at = event ? hitContour(canvasPoint(event)) : selected;
+    const entry = active();
+    const contour = entry.polygons[at];
+    if (!contour) return null;
+    const action = run => () => {
+      if (activeId() === entry.id && active().polygons[at] === contour) run();
+    };
+    const select = next => {
+      setMode(next);
+      return mode === next && pick(at, next === "edit");
+    };
+    const actions = [
+      { label: "Выбрать контур", run: action(() => select("select")) },
+      { label: "Править контур", run: action(() => select("edit")) },
+    ];
+    if (!contour.stroke_width) actions.push({ label: "Вырезать просвет", run: action(() => {
+      if (select("select")) $("addHole").click();
+    }) });
+    actions.push({ label: "Удалить контур", danger: true, run: action(() => {
+      if (!edit || saveEdit()) removeContour(at);
+    }) });
+    return { title: LABELS[contour.label][0] + " · № " + (at + 1), actions };
+  }
+
+  function selectVertex(point, insert,'''),
+        ('  zoom.onchange = () => {\n', '  zoom.onchange = () => {\n    interactions?.reset();\n'),
+        ('''  viewport.addEventListener("wheel", event => {
+    if (event.ctrlKey) {
+      event.preventDefault();
+      if (drag || !event.deltaY) return;
+      const index = Math.max(0, Math.min(zoom.options.length - 1,
+        zoom.selectedIndex - Math.sign(event.deltaY)));
+      if (zoom.selectedIndex === index) return;
+      const before = canvas.getBoundingClientRect();
+      const x = (event.clientX - before.left) / before.width;
+      const y = (event.clientY - before.top) / before.height;
+      zoom.selectedIndex = index;
+      zoom.onchange();
+      const after = canvas.getBoundingClientRect();
+      viewport.scrollLeft += after.left + x * after.width - event.clientX;
+      viewport.scrollTop += after.top + y * after.height - event.clientY;
+    } else if (event.shiftKey) {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
+      viewport.scrollLeft += (event.deltaX || event.deltaY) * unit;
+    }
+  }, { passive: false });''', '''  const interactions = window.annotationEditorInteractions?.({
+    canvas, viewport, zoom, isDragging: () => Boolean(drag), menuFor: contourMenu,
+  });'''),
         ('picture.src = item.image || "images/" + item.id + ".png";', '''if (web?.image) {
       const release = handler => event => { URL.revokeObjectURL(picture.src); handler(event); };
       picture.onload = release(picture.onload);
@@ -87,7 +190,7 @@ def sync(checkout, root):
         ('body[data-role="annotation"] .review-only', 'body[data-role="annotation"]:not(.online-review) .review-only'),
         ('<div id="coverageGoal"></div>', '<div id="coverageGoal" hidden></div>'),
     ])
-    write(target / 'index.html', outer)
+    write(target / 'index.html', editor_controls(outer, ''))
 
     with TemporaryDirectory() as directory:
         stage_data(Path(directory))
@@ -97,7 +200,10 @@ def sync(checkout, root):
         html = change(html, [(f'src="{name}"', f'src="../editor/{name}"') for name in
                              ('vendor/polygon-clipping.umd.min.js', 'geometry.js', 'regions.js', 'annotation.js')]
                       + [('<script src="catalog.js"></script>', '<script src="../load-training.js"></script>\n  <script src="catalog.js"></script>')])
-        write(training / 'index.html', html)
+        html = change(html, [('Выбери 100%, 150% или 200%.', 'Выбери масштаб от 100% до 500%.'),
+                             ('Нажатие на строку подсвечивает объект на снимке.', 'Нажатие на строку подсвечивает объект на снимке. Правый клик по контуру открывает меню выбора, правки, просвета и удаления.'),
+                             ('Для дороги маркер включается автоматически, для воды его можно выбрать.', 'Для дороги маркер включается автоматически, для воды его можно выбрать. Если удобнее обвести дорогу или реку по границе, переключись на «Точки» и замкни контур.')])
+        write(training / 'index.html', editor_controls(html, '../editor/'))
     training_js = (training / 'training.js').read_text(encoding='utf-8')
     training_js = change(training_js, [
         ('const storageKey = id + "-progress";', 'const storageKey = (window.agroWeb?.storagePrefix || "") + id + "-progress";'),
