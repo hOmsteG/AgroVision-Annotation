@@ -7,7 +7,8 @@ const frameSize = item => item?.width && item?.height ? [item.width, item.height
 const LABELS = {
   field: ["Поле", "#f3d39a"], uncertain: ["Неясно", "#efb58a"],
   uncultivated_field: ["Необрабатываемое поле", "#e2b9e7"], cloud: ["Облако", "#eef2fa"],
-  cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"], water: ["Вода", "#92c9f6"],
+  cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],
+  mountain: ["Гора / возвышенность", "#c7946a"], water: ["Вода", "#92c9f6"],
   road: ["Дорога", "#c9b7ed"], buildings: ["Застройка", "#edaeae"],
 };
 const REVIEW_COLOR = "#ff8b7f";

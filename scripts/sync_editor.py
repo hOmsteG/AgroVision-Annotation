@@ -23,7 +23,8 @@ def change(text, pairs):
 def editor_controls(html, prefix):
     html = change(html, [
         ('<option value="trees">Лес или лесополоса</option>',
-         '<option value="trees">Лес или лесополоса</option><option value="meadow">Луг / поляна</option>'),
+         '<option value="trees">Лес или лесополоса</option><option value="meadow">Луг / поляна</option>'
+         '<option value="mountain">Гора / возвышенность</option>'),
         ('</head>', f'  <link rel="stylesheet" href="{prefix}interactions.css">\n</head>'),
         ('<option value="200">200%</option></select>',
          '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
@@ -277,7 +278,8 @@ def sync(checkout, root):
     shutil.copytree(editor / 'vendor', target / 'vendor', dirs_exist_ok=True)
     src = (editor / 'annotation.js').read_text(encoding='utf-8')
     src = change(src, [
-        ('trees: ["Лес", "#92ceb9"],', 'trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],'),
+        ('trees: ["Лес", "#92ceb9"],', 'trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],\n'
+         '  mountain: ["Гора / возвышенность", "#c7946a"],'),
         ('    result.set(image.id, image);', '''    if (image.review_mark_widths !== undefined && (!Array.isArray(image.review_mark_widths) ||
         image.review_mark_widths.length !== image.review_marks?.length ||
         !image.review_mark_widths.every(width => Number.isInteger(width) && width >= 1 && width <= 8))) {

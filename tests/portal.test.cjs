@@ -73,9 +73,12 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       ...firstClock, frames: [{ id: 'S001', ms: 1100 }] } });
     await call('groups/01-01/claim', { token: second, method: 'POST', status: 409 });
     await call('groups/01-01', { token: second, status: 403 });
-    const frameWithMeadow = coveredEntry('S001', 285);
-    frameWithMeadow.polygons.push({ label: 'meadow', clipped: true, points: [[285, 0], [300, 0], [300, 300], [285, 300]] });
-    const oldJson = annotationBundle(groups[0], [frameWithMeadow]);
+    const frameWithLandCover = coveredEntry('S001', 285);
+    frameWithLandCover.polygons.push(
+      { label: 'meadow', clipped: true, points: [[285, 0], [293, 0], [293, 300], [285, 300]] },
+      { label: 'mountain', clipped: true, points: [[293, 0], [300, 0], [300, 300], [293, 300]] }
+    );
+    const oldJson = annotationBundle(groups[0], [frameWithLandCover]);
     const revised = await call('groups/01-01/draft', { token: worker, method: 'PUT', body: { revision: one.revision, annotations: oldJson } });
     await call('groups/01-01/draft', { token: worker, method: 'PUT', body: { revision: one.revision, annotations: oldJson }, status: 409 });
     const insufficient = await call('groups/01-01/submit', { token: worker, method: 'PUT', body: {
@@ -105,6 +108,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.equal(editable.canEditFeedback, true);
     assert.deepEqual(editable.annotations.images[0].review_mark_kinds, ['arrow']);
     assert.equal(editable.annotations.images[0].polygons[1].label, 'meadow');
+    assert.equal(editable.annotations.images[0].polygons[2].label, 'mountain');
     const movedNotes = [{ point: [45, 50], text: 'Сверь границу' }];
     const feedback = { revision: editable.revision, note: '', images: [{ id: 'S001', review_marks: [[[10, 10], [30, 60]]],
       review_mark_widths: [3], review_mark_kinds: ['arrow'], review_text_notes: movedNotes, comment: 'Уточни границу.', polygons: [] }] };
@@ -144,6 +148,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const exported = await call('exports/01-01', { token: admin });
     assert.equal(exported.workflow, 'independent_review');
     assert.equal(exported.images[0].qa_review.status, 'accepted');
+    assert.equal(exported.images[0].polygons[2].label, 'mountain');
     assert.equal(exported.sceneTime, undefined);
     const acceptedView = await call('groups/01-01', { token: admin });
     assert.equal(acceptedView.readOnly, true);
