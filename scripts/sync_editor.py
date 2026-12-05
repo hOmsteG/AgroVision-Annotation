@@ -26,10 +26,25 @@ def editor_controls(html, prefix):
         ('<option value="200">200%</option></select>',
          '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
         (f'  <script src="{prefix}annotation.js"></script>',
-         f'  <script src="{prefix}interactions.js"></script>\n  <script src="{prefix}annotation.js"></script>'),
+         f'  <script src="{prefix}interactions.js"></script>\n  <script src="{prefix}snap-contour.js"></script>\n  <script src="{prefix}annotation.js"></script>'),
+        ('        <button id="showOriginal"', '''        <div class="row history-actions" aria-label="История правок">
+          <button type="button" id="undoAction" aria-label="Отменить последнее действие" title="Отменить последнее действие (Ctrl+Z)">↶</button>
+          <button type="button" id="redoAction" aria-label="Повторить отменённое действие" title="Повторить отменённое действие (Ctrl+Shift+Z)">↷</button>
+        </div>
+        <button id="showOriginal"'''),
+        ('<button id="simplifyEdit" hidden>Упростить вершины</button>',
+         '<button id="simplifyEdit" hidden>Упростить вершины</button>\n        <button id="snapEdit">Прильнуть к границам</button>'),
+        ('      <ul id="objects"', '''      <div id="holeFillControls" class="stack separator" hidden>
+        <label class="check"><input id="fillHoleNow" type="checkbox"> Сразу разметить просвет</label>
+        <label for="holeFillKind" id="holeFillLabel" hidden>Что внутри</label>
+        <select id="holeFillKind" hidden></select>
+      </div>
+      <ul id="objects"'''),
     ])
-    for slider, label in [('width', 'маркера'), ('pencilWidth', 'карандаша')]:
+    for slider, label in [('width', 'маркера'), ('pencilWidth', 'карандаша'), ('reviewMarkWidth', 'пометки')]:
         marker = f'<input id="{slider}"'
+        if marker not in html:
+            continue
         html = change(html, [(marker, f'<button type="button" class="width-step" data-range="{slider}" data-step="-1" aria-label="Уменьшить толщину {label}">−</button>\n        {marker}')])
         closing = f'<output id="{slider}Value"'
         html = change(html, [(closing, f'<button type="button" class="width-step" data-range="{slider}" data-step="1" aria-label="Увеличить толщину {label}">+</button>\n        {closing}')])
@@ -88,6 +103,46 @@ def sync(checkout, root):
         : value?.reviewed ? " ✓" : web?.rework ? " ×" : "";'''),
         ('    if (reviewing) {\n      const accepted', '    if (reviewing || web?.review) {\n      const accepted'),
         ('    canvas.height = Math.round(size[1] * scale);', '    canvas.height = Math.round(size[1] * scale);\n    fitMap();'),
+        ('    polygons[holeFor] = updated;\n    holeFor = -1;', '''    polygons[holeFor] = updated;
+    const fill = $("fillHoleNow").checked;
+    if (fill) {
+      const label = $("holeFillKind").value;
+      if (!label) { message("Выбери, что находится внутри просвета.", true); $("holeFillKind").focus(); return; }
+      if (polygons.length >= 1500) { message("Слишком много контуров на одном снимке.", true); return; }
+      const interior = { label, clipped: false, points: structuredClone(drawing) };
+      if (!canSaveContour(interior, { ...entry, polygons })) { draw(); return; }
+      polygons.push(interior);
+    }
+    holeFor = -1;'''),
+        ('    message("Просвет сохранён. Участок внутри можно разметить отдельно.");',
+         '    message(fill ? "Просвет вырезан и размечен выбранным классом." : "Просвет сохранён. Участок внутри можно разметить отдельно.");'),
+        ('    holeFor = selected;', '''    holeFor = selected;
+    $("fillHoleNow").checked = false;
+    $("holeFillKind").value = "";'''),
+        ('  $("simplifyEdit").onclick = () => {', '''  $("snapEdit").onclick = () => {
+    if (!edit || drag || edit.contour.stroke_width) return;
+    const neighbors = neighboringContours(edit.index);
+    let candidate = snapContour(edit.contour, neighbors, 3 * displayUnit());
+    if (JSON.stringify(candidate.points) === JSON.stringify(edit.contour.points)) {
+      message("Нет соседних границ достаточно близко."); return;
+    }
+    try {
+      if (validContour(candidate, size) && firstConflict(candidate, neighbors) !== -1) {
+        const parts = geometry.subtractOccupied(candidate, neighbors);
+        candidate = parts.length === 1 ? parts[0] : null;
+      }
+    } catch (_) { candidate = null; }
+    if (!candidate || !canSaveContour(candidate, active(), edit.index)) {
+      message("Подгонка изменила бы форму или создала пересечение. Контур сохранён как был.", true);
+      return;
+    }
+    remember(edit.history, structuredClone(edit.contour));
+    edit.contour = candidate;
+    edit.vertex = null;
+    message("Контур подогнан к соседним границам.");
+    draw();
+  };
+  $("simplifyEdit").onclick = () => {'''),
         ('      const { target, pixels, width, height } = readImagePixels();', '''      const hole = geometry.holeAt(neighbors, point);
       if (hole && !neighbors.some(contour => geometry.contains(contour, point))) {
         const boundary = { label: $("kind").value, clipped: false, points: structuredClone(hole) };
@@ -114,12 +169,115 @@ def sync(checkout, root):
          'const storageKey = (web?.storagePrefix || "") + "agrovision-labels-" + catalog.id;'),
         ('function persist() {\n    try {', 'function persist() {\n    if (readOnly) return;\n    if (web?.save) { web.save(bundle([...state.values()], canReview)); return; }\n    try {'),
         ('function save(entry) {\n', 'function save(entry) {\n    if (readOnly) return;\n'),
+        ('    const previous = history.get(entry.id) || [];',
+         '    redoHistory.delete(entry.id);\n    const previous = history.get(entry.id) || [];'),
+        ('  const history = new Map();', '  const history = new Map(), redoHistory = new Map();'),
+        ('  const draftHistory = [];', '  const draftHistory = [], draftRedo = [];'),
+        ('edit = { index: at, contour, vertex: null, history: [] };',
+         'edit = { index: at, contour, vertex: null, history: [], redo: [] };'),
+        ('  function remember(stack, previous) {\n    stack.push(previous);', '''  function remember(stack, previous, newAction = true) {
+    if (newAction && stack === draftHistory) draftRedo.length = 0;
+    if (newAction && stack === edit?.history) edit.redo.length = 0;
+    stack.push(previous);'''),
+        ('      drawing.push(point);', '      draftRedo.length = 0;\n      drawing.push(point);'),
+        ('''  function undo() {
+    if (drag) return;
+    if (suggestion) { cancel(); return; }
+    if (drawing.length) {
+      if (draftHistory.length) drawing = draftHistory.pop();
+      else if ($("tool").value === "pencil") drawing = [];
+      else drawing.pop();
+      draftVertex = null;
+      if (!drawing.length) editingDraft = false;
+      message("Последнее действие отменено.");
+      draw();
+      return;
+    }
+    if (edit?.history.length) {
+      edit.contour = edit.history.pop();
+      edit.vertex = null;
+      $("kind").value = edit.contour.label;
+      $("clipped").checked = edit.contour.clipped;
+      if (edit.contour.stroke_width) $("width").value = String(edit.contour.stroke_width);
+      message("Последняя правка отменена.");
+      draw();
+      return;
+    }
+    const id = activeId(), previous = history.get(id);
+    if (!previous?.length) { message("На этом снимке пока нечего отменять."); return; }
+    const restored = previous.pop();
+    if (restored) state.set(id, restored);
+    else state.delete(id);
+    edit = null;
+    selected = holeFor = -1;
+    $("clipped").checked = false;
+    if (reviewing) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
+    message("Последнее действие отменено.");
+    persist();
+    refreshList(); draw();
+  }''', '''  function canRedo() {
+    if (drawing.length) return draftRedo.length > 0;
+    if (edit?.history.length) return edit.redo.length > 0;
+    return Boolean(draftRedo.length || edit?.redo.length || redoHistory.get(activeId())?.length);
+  }
+
+  function undo(redo = false) {
+    if (readOnly || drag || (redo && !canRedo())) return;
+    if (suggestion) { if (!redo) cancel(); return; }
+    const messageText = redo ? "Действие восстановлено." : "Последнее действие отменено.";
+    if (redo ? draftRedo.length : drawing.length) {
+      if (redo) {
+        remember(draftHistory, drawing.slice(), false);
+        const snapshot = draftRedo.pop();
+        drawing = snapshot.points;
+        editingDraft = snapshot.editing;
+      } else {
+        remember(draftRedo, { points: drawing.slice(), editing: editingDraft }, false);
+        if (draftHistory.length) drawing = draftHistory.pop();
+        else if ($("tool").value === "pencil") drawing = [];
+        else drawing = drawing.slice(0, -1);
+        if (!drawing.length) editingDraft = false;
+      }
+      draftVertex = null;
+      message(messageText); draw();
+      return;
+    }
+    const fromEdit = redo ? edit?.redo : edit?.history;
+    if (fromEdit?.length) {
+      remember(redo ? edit.history : edit.redo, structuredClone(edit.contour), false);
+      edit.contour = fromEdit.pop();
+      edit.vertex = null;
+      $("kind").value = edit.contour.label;
+      $("clipped").checked = edit.contour.clipped;
+      if (edit.contour.stroke_width) $("width").value = String(edit.contour.stroke_width);
+      message(messageText); draw();
+      return;
+    }
+    const id = activeId(), from = redo ? redoHistory : history, to = redo ? history : redoHistory;
+    const stack = from.get(id);
+    if (!stack?.length) return;
+    const reverse = to.get(id) || [];
+    remember(reverse, state.get(id), false);
+    to.set(id, reverse);
+    const restored = stack.pop();
+    if (restored) state.set(id, restored);
+    else state.delete(id);
+    edit = null;
+    selected = holeFor = -1;
+    $("clipped").checked = false;
+    if (canReview) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
+    message(messageText);
+    persist();
+    refreshList(); draw();
+  }'''),
         ('$("feedback").hidden = reviewing || !(verdict || feedback);', '$("feedback").hidden = (reviewing && !readOnly) || !(verdict || feedback);'),
         ('async function importJson(input, expectingModelDraft = false) {\n',
-         'async function importJson(input, expectingModelDraft = false) {\n    if (readOnly || training) return;\n'),
+         'async function importJson(input, expectingModelDraft = false) {\n    if (web?.catalog || training) return;\n'),
         ('$("reviewPanel").hidden = !reviewing || !activeId();', '$("reviewPanel").hidden = !canReview || !activeId();'),
         ('$("reviewed").hidden = reviewing;', '$("reviewed").hidden = canReview;'),
-        ('$("export").textContent = reviewing ? "Сохранить проверку"', '$("export").textContent = canReview ? "Сохранить проверку"'),
+        ('    $("export").textContent = reviewing ? "Сохранить проверку" : "Сохранить JSON";',
+         '    if ($("export")) $("export").textContent = canReview ? "Сохранить проверку" : "Сохранить JSON";'),
+        ('    $("export").disabled = !activeId();', '    if ($("export")) $("export").disabled = !activeId();'),
         ('function review(verdict) {\n    if (!reviewing', 'function review(verdict) {\n    if (!canReview'),
         ('    if (!reviewing || !imageLoaded || !canNavigate()) return;\n    marking = !marking;',
          '    if (!canReview || !imageLoaded || !canNavigate()) return;\n    pendingReviewText = "";\n    marking = !marking;'),
@@ -142,9 +300,9 @@ def sync(checkout, root):
     context.font = `600 ${7 * unit}px system-ui`;
     context.textBaseline = "bottom";
     context.lineJoin = "round";
-    context.lineWidth = 1.4 * unit;
-    context.strokeStyle = "#152029";
-    context.fillStyle = "#fff4df";
+    context.lineWidth = 0.85 * unit;
+    context.strokeStyle = "#080808";
+    context.fillStyle = "#ff493d";
     const width = Math.min(context.measureText(text).width, size[0] - 4 * unit);
     const left = Math.max(2 * unit, Math.min(x, size[0] - width - 2 * unit));
     const bottom = Math.max(9 * unit, Math.min(y, size[1] - 2 * unit));
@@ -314,7 +472,12 @@ def sync(checkout, root):
 
   function draw() {
     if (web?.feedbackOnly) refreshFeedbackPicker();
-    $("kind").style.color = LABELS[$("kind").value][1];'''),
+    $("kind").style.color = LABELS[$("kind").value][1];
+    $("undoAction").disabled = Boolean(readOnly || drag || !(suggestion || drawing.length || edit?.history.length || history.get(activeId())?.length));
+    $("redoAction").disabled = Boolean(readOnly || drag || suggestion || !canRedo());
+    $("snapEdit").disabled = !edit || Boolean(drag || edit.contour.stroke_width);
+    $("holeFillControls").hidden = holeFor < 0;
+    $("holeFillKind").hidden = $("holeFillLabel").hidden = !$("fillHoleNow").checked;'''),
         ('      imageLoaded = true;\n      draw();', '      imageLoaded = true;\n      web?.trackScene?.(item.id);\n      draw();'),
         ('    $("imageDetails").textContent = item?.series', '''    if ($("reviewDuration") && web?.review) {
       const ms = web.sceneTime?.[item?.id];
@@ -324,6 +487,18 @@ def sync(checkout, root):
       $("reviewDuration").hidden = false;
     }
     $("imageDetails").textContent = item?.series'''),
+        ('''    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
+        (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
+      if (event.target.isContentEditable || event.target.closest?.("textarea, input[type=text]")) return;
+      event.preventDefault();
+      if (!event.repeat) undo();
+      return;
+    }''', '''    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["KeyZ", "KeyY"].includes(event.code)) {
+      if (event.target.isContentEditable || event.target.closest?.("textarea, input[type=text]")) return;
+      event.preventDefault();
+      if (!event.repeat) undo(event.shiftKey || event.code === "KeyY");
+      return;
+    }'''),
         ('    if (event.key === "Escape" && (suggestion', '''    if (event.key === "Escape" && pendingReviewText) {
       pendingReviewText = "";
       draw();
@@ -363,12 +538,20 @@ def sync(checkout, root):
   };''', '''  function fitMap() {
     if (training) return;
     const bounds = viewport.getBoundingClientRect();
-    const height = Math.max(180, Math.min(0.72 * window.innerHeight, window.innerHeight - bounds.top - window.scrollY - 16));
+    const stage = $("editorStage");
+    const remaining = window.innerHeight - bounds.top - window.scrollY - 34;
+    const height = Math.floor(Math.max(180, stage ? remaining : Math.min(0.72 * window.innerHeight, remaining)));
     const width = Math.min(bounds.width - 2, (height - 2) * canvas.width / canvas.height);
     if (width <= 0) return;
-    viewport.style.maxHeight = Math.floor(height) + "px";
+    viewport.style.maxHeight = height + "px";
     canvas.style.width = Math.floor(width * Number(zoom.value) / 100) + "px";
     canvas.style.marginInline = "auto";
+    if (stage) {
+      viewport.style.height = height + "px";
+      const layout = stage.parentElement;
+      layout.style.setProperty("--tools-top", bounds.top - layout.getBoundingClientRect().top + 8 + "px");
+      layout.style.setProperty("--tools-height", Math.max(160, height - 16) + "px");
+    }
   }
   zoom.onchange = () => {
     interactions?.reset();
@@ -376,15 +559,30 @@ def sync(checkout, root):
     else fitMap();
   };
   window.addEventListener("resize", fitMap);
+  if ($("editorStage")) {
+    const controls = new ResizeObserver(fitMap);
+    controls.observe($("editorNavigation"));
+    controls.observe($("mapActions"));
+  }
+  $("holeFillKind").append(new Option("Выбери класс", ""));
   for (const choice of $("kind").options) {
     choice.textContent = "■ " + choice.textContent;
     choice.style.color = LABELS[choice.value][1];
+    $("holeFillKind").append(choice.cloneNode(true));
   }
+  $("fillHoleNow").onchange = draw;
+  $("holeFillKind").onchange = event => { event.target.style.color = LABELS[event.target.value]?.[1] ?? ""; };
+  $("undoAction").onclick = () => undo();
+  $("redoAction").onclick = () => undo(true);
+  if (readOnly) $("undoAction").parentElement.hidden = true;
   for (const button of document.querySelectorAll(".width-step")) button.onclick = () => {
     const range = $(button.dataset.range);
+    const previous = range.value;
     if (Number(button.dataset.step) > 0) range.stepUp();
     else range.stepDown();
+    if (range.value === previous) return;
     range.dispatchEvent(new Event("input", { bubbles: true }));
+    range.dispatchEvent(new Event("change", { bubbles: true }));
   };'''),
         ('''  viewport.addEventListener("wheel", event => {
     if (event.ctrlKey) {
@@ -421,7 +619,16 @@ def sync(checkout, root):
         ('const entries = reviewing ? [...state.values()] : groupImages()', 'const entries = canReview ? [...state.values()] : groupImages()'),
         ('JSON.stringify(bundle(entries, reviewing), null, 2)', 'JSON.stringify(bundle(entries, canReview), null, 2)'),
         (' : reviewing ? "agrovision_review"', ' : canReview ? "agrovision_review"'),
-        ('    if (training && !training.exportStarted(entries)) return;', '    if (training) return;'),
+        ('    if (training && !training.exportStarted(entries)) return;', '    if (web?.catalog || training) return;'),
+        ('''  $("file").onchange = event => importJson(event.target);
+  $("modelDraftFile").onchange = event => importJson(event.target, true);''', '''  $("file")?.addEventListener("change", event => importJson(event.target));
+  $("modelDraftFile")?.addEventListener("change", event => importJson(event.target, true));'''),
+        ('''  $("export").onclick = download;
+  $("import").onclick = () => { if (canNavigate()) $("file").click(); };
+  $("importModelDraft").onclick = () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); };''',
+         '''  $("export")?.addEventListener("click", download);
+  $("import")?.addEventListener("click", () => { if (canNavigate()) $("file").click(); });
+  $("importModelDraft")?.addEventListener("click", () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); });'''),
         ('      training?.imported(imported);\n', ''),
         ('    training?.exportFinished(saved);\n', ''),
         ('if (data.workflow !== "independent_review") delete entry.qa_review;',
@@ -440,16 +647,32 @@ def sync(checkout, root):
         ('  start(ANNOTATION_CATALOG, document.body.dataset.role, window.annotationTraining);',
          '  const web = window.agroWeb;\n  if (web?.catalog || typeof ANNOTATION_CATALOG !== "undefined") {\n    start(web?.catalog || ANNOTATION_CATALOG, document.body.dataset.role, window.annotationTraining, web);\n  }'),
     ])
+    src = src.replace('draftHistory.length = 0;', 'draftHistory.length = draftRedo.length = 0;')
+    src = src.replace('history.delete(id);', 'history.delete(id); redoHistory.delete(id);')
     write(target / 'annotation.js', src)
     outer = (editor / 'Разметка.html').read_text(encoding='utf-8')
     outer = change(outer, [
         ('<script src="catalog.js"></script>', '<script src="../load-editor.js"></script>'),
         ('body[data-role="annotation"] .review-only', 'body[data-role="annotation"]:not(.online-review) .review-only'),
         ('<div id="coverageGoal"></div>', '<div id="coverageGoal" hidden></div>'),
+        ('<section aria-label="Спутниковый снимок">\n      <div class="row">',
+         '<section id="editorStage" aria-label="Спутниковый снимок">\n      <div class="row" id="editorNavigation">'),
+        ('aria-label="Действие на снимке">', 'aria-label="Действие на снимке" id="mapActions">'),
+        ('Показать оригинал</button>\n      </div>', '''Показать оригинал</button>
+        <button type="button" id="toggleEditorTools" aria-controls="editorTools" aria-expanded="true"
+          aria-label="Скрыть панель инструментов" title="Скрыть панель инструментов"><span class="tools-panel-icon" aria-hidden="true"></span></button>
+      </div>'''),
+        ('<aside class="stack" aria-label="Управление разметкой">',
+         '<aside class="stack" id="editorTools" aria-label="Управление разметкой">'),
+        ('''        <div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>
+        <button id="importModelDraft" class="annotation-only">Загрузить черновик модели</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <input id="modelDraftFile" type="file" accept=".json,application/json" hidden>
+''', ''),
         ('          <p class="hint" id="reviewState"></p>', '''          <p class="hint" id="reviewState"></p>
           <p class="hint" id="reviewDuration" hidden></p>
           <label for="reviewMarkWidth">Толщина пометки</label>
-          <div class="row"><input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
+          <div class="row" id="reviewWidthControls"><input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
             <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>'''),
         ('          <label for="reviewNote">Замечание по снимку</label>', '''          <label for="reviewTextInput">Короткая подпись на снимке</label>
           <input id="reviewTextInput" type="text" maxlength="80" autocomplete="off">

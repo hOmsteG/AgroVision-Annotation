@@ -108,6 +108,10 @@
         <button id="addHole" title="Просвет внутри выбранного замкнутого контура">Вырезать просвет</button>
         <button id="copyHole" aria-pressed="false">Контур по просвету</button>
         </div>
+        <div class="row history-actions" aria-label="История правок">
+          <button type="button" id="undoAction" aria-label="Отменить последнее действие" title="Отменить последнее действие (Ctrl+Z)">↶</button>
+          <button type="button" id="redoAction" aria-label="Повторить отменённое действие" title="Повторить отменённое действие (Ctrl+Shift+Z)">↷</button>
+        </div>
         <button id="showOriginal" aria-pressed="false" aria-keyshortcuts="Space" title="Показать исходный снимок (Пробел)" style="margin-left: auto">Показать оригинал</button>
       </div>
       <div class="viewport"><canvas id="map" width="900" height="900" tabindex="0" aria-label="Снимок для разметки"></canvas></div>
@@ -160,6 +164,12 @@
         <button id="removeVertex">Убрать вершину</button><button id="cancelEdit">Отменить правку</button>
         <button id="removeHole" hidden>Удалить просвет</button>
         <button id="simplifyEdit" hidden>Упростить вершины</button>
+        <button id="snapEdit">Прильнуть к границам</button>
+      </div>
+      <div id="holeFillControls" class="stack separator" hidden>
+        <label class="check"><input id="fillHoleNow" type="checkbox"> Сразу разметить просвет</label>
+        <label for="holeFillKind" id="holeFillLabel" hidden>Что внутри</label>
+        <select id="holeFillKind" hidden></select>
       </div>
       <ul id="objects" aria-label="Сохранённые контуры"></ul>
       <p id="feedback" class="hint" hidden></p>
@@ -262,6 +272,7 @@
   <script src="grade.js"></script>
   <script src="training.js"></script>
   <script src="../editor/interactions.js"></script>
+  <script src="../editor/snap-contour.js"></script>
   <script src="../editor/annotation.js"></script>
 </body>
 </html>

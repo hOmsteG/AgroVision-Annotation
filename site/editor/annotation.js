@@ -217,14 +217,14 @@ function start(catalog, role, training = null, web = null) {
   const modelDrafts = !reviewing && catalog.modelDraft
     ? mergeModelDraft(catalog.modelDraft, catalog.id, byId, new Map()).added : new Map();
   let state = new Map();
-  const history = new Map();
+  const history = new Map(), redoHistory = new Map();
   let group = 0, index = 0, drawing = [], currentImage = null, imageLoaded = false;
   let edit = null, drag = null, localSaveFailed = false;
   let marking = false, mode = "select", selected = -1, holeFor = -1;
   let original = false, copyingHole = false, editingDraft = false, draftVertex = null;
   let sceneCoverage = null, coverageSource = null, activeCategory = null, showUnmarked = false;
   let suggestion = null, regionRequest = null, imagePixels = null;
-  const draftHistory = [];
+  const draftHistory = [], draftRedo = [];
   let noteDrafts = new Map();
   let pendingReviewText = "";
   const reviewWidth = () => Number($("reviewMarkWidth")?.value || 4);
@@ -284,6 +284,7 @@ function start(catalog, role, training = null, web = null) {
 
   function save(entry) {
     if (readOnly) return;
+    redoHistory.delete(entry.id);
     const previous = history.get(entry.id) || [];
     remember(previous, state.get(entry.id));
     history.set(entry.id, previous);
@@ -291,7 +292,9 @@ function start(catalog, role, training = null, web = null) {
     persist();
   }
 
-  function remember(stack, previous) {
+  function remember(stack, previous, newAction = true) {
+    if (newAction && stack === draftHistory) draftRedo.length = 0;
+    if (newAction && stack === edit?.history) edit.redo.length = 0;
     stack.push(previous);
     if (stack.length > UNDO_LIMIT) stack.shift();
   }
@@ -319,7 +322,7 @@ function start(catalog, role, training = null, web = null) {
       option($("group"), slot, images[0].series ? images[0].series + " · " + range : String(slot + 1) + " · " + range);
     }
     $("group").value = String(group);
-    $("export").textContent = canReview ? "Сохранить проверку" : "Сохранить JSON";
+    if ($("export")) $("export").textContent = canReview ? "Сохранить проверку" : "Сохранить JSON";
     $("group").disabled = !groups().length;
   }
 
@@ -355,7 +358,7 @@ function start(catalog, role, training = null, web = null) {
     $("prev").disabled = index === 0;
     $("next").disabled = index >= groupImages().length - 1;
     $("image").disabled = !activeId();
-    $("export").disabled = !activeId();
+    if ($("export")) $("export").disabled = !activeId();
     $("empty").checked = entry.no_visible_fields;
     $("empty").disabled = entry.polygons.some(isField);
     $("reviewed").hidden = canReview;
@@ -552,9 +555,9 @@ function start(catalog, role, training = null, web = null) {
     context.font = `600 ${7 * unit}px system-ui`;
     context.textBaseline = "bottom";
     context.lineJoin = "round";
-    context.lineWidth = 1.4 * unit;
-    context.strokeStyle = "#152029";
-    context.fillStyle = "#fff4df";
+    context.lineWidth = 0.85 * unit;
+    context.strokeStyle = "#080808";
+    context.fillStyle = "#ff493d";
     const width = Math.min(context.measureText(text).width, size[0] - 4 * unit);
     const left = Math.max(2 * unit, Math.min(x, size[0] - width - 2 * unit));
     const bottom = Math.max(9 * unit, Math.min(y, size[1] - 2 * unit));
@@ -590,6 +593,11 @@ function start(catalog, role, training = null, web = null) {
   function draw() {
     if (web?.feedbackOnly) refreshFeedbackPicker();
     $("kind").style.color = LABELS[$("kind").value][1];
+    $("undoAction").disabled = Boolean(readOnly || drag || !(suggestion || drawing.length || edit?.history.length || history.get(activeId())?.length));
+    $("redoAction").disabled = Boolean(readOnly || drag || suggestion || !canRedo());
+    $("snapEdit").disabled = !edit || Boolean(drag || edit.contour.stroke_width);
+    $("holeFillControls").hidden = holeFor < 0;
+    $("holeFillKind").hidden = $("holeFillLabel").hidden = !$("fillHoleNow").checked;
     context.setTransform(canvas.width / size[0], 0, 0, canvas.height / size[1], 0, 0);
     context.clearRect(0, 0, ...size);
     const priorFeedback = web?.feedback?.get(activeId());
@@ -699,7 +707,7 @@ function start(catalog, role, training = null, web = null) {
     drawing = [];
     editingDraft = copyingHole = false;
     draftVertex = null;
-    draftHistory.length = 0;
+    draftHistory.length = draftRedo.length = 0;
     edit = drag = null;
     marking = false;
     selected = holeFor = -1;
@@ -815,7 +823,7 @@ function start(catalog, role, training = null, web = null) {
     suggestion = regionRequest = null;
     editingDraft = copyingHole = false;
     draftVertex = null;
-    draftHistory.length = 0;
+    draftHistory.length = draftRedo.length = 0;
     $("clipped").checked = false;
     message(parts.length > 1 ? "После обрезки сохранено частей: " + parts.length + "."
       : parts[0] === item ? "Контур сохранён." : "Контур сохранён с обрезкой по существующей разметке.");
@@ -841,13 +849,22 @@ function start(catalog, role, training = null, web = null) {
     if (!canSaveContour(updated, entry, holeFor)) { draw(); return; }
     const polygons = entry.polygons.slice();
     polygons[holeFor] = updated;
+    const fill = $("fillHoleNow").checked;
+    if (fill) {
+      const label = $("holeFillKind").value;
+      if (!label) { message("Выбери, что находится внутри просвета.", true); $("holeFillKind").focus(); return; }
+      if (polygons.length >= 1500) { message("Слишком много контуров на одном снимке.", true); return; }
+      const interior = { label, clipped: false, points: structuredClone(drawing) };
+      if (!canSaveContour(interior, { ...entry, polygons })) { draw(); return; }
+      polygons.push(interior);
+    }
     holeFor = -1;
     drawing = [];
     editingDraft = false;
     draftVertex = null;
-    draftHistory.length = 0;
+    draftHistory.length = draftRedo.length = 0;
     changed({ ...entry, polygons });
-    message("Просвет сохранён. Участок внутри можно разметить отдельно.");
+    message(fill ? "Просвет вырезан и размечен выбранным классом." : "Просвет сохранён. Участок внутри можно разметить отдельно.");
     refreshList(); draw();
   }
 
@@ -858,7 +875,7 @@ function start(catalog, role, training = null, web = null) {
     if (entry.model_draft && contour.label === "field" && contour.points.length >= 24) {
       contour = simplifyContour(contour, size, neighboringContours(at), 0.9);
     }
-    edit = { index: at, contour, vertex: null, history: [] };
+    edit = { index: at, contour, vertex: null, history: [], redo: [] };
     $("kind").value = contour.label;
     $("clipped").checked = contour.clipped;
     if (contour.stroke_width) $("width").value = String(contour.stroke_width);
@@ -920,7 +937,7 @@ function start(catalog, role, training = null, web = null) {
     suggestion = regionRequest = null;
     editingDraft = copyingHole = false;
     draftVertex = null;
-    draftHistory.length = 0;
+    draftHistory.length = draftRedo.length = 0;
     edit = drag = null;
     holeFor = -1;
     marking = false;
@@ -929,39 +946,58 @@ function start(catalog, role, training = null, web = null) {
     draw();
   }
 
-  function undo() {
-    if (drag) return;
-    if (suggestion) { cancel(); return; }
-    if (drawing.length) {
-      if (draftHistory.length) drawing = draftHistory.pop();
-      else if ($("tool").value === "pencil") drawing = [];
-      else drawing.pop();
+  function canRedo() {
+    if (drawing.length) return draftRedo.length > 0;
+    if (edit?.history.length) return edit.redo.length > 0;
+    return Boolean(draftRedo.length || edit?.redo.length || redoHistory.get(activeId())?.length);
+  }
+
+  function undo(redo = false) {
+    if (readOnly || drag || (redo && !canRedo())) return;
+    if (suggestion) { if (!redo) cancel(); return; }
+    const messageText = redo ? "Действие восстановлено." : "Последнее действие отменено.";
+    if (redo ? draftRedo.length : drawing.length) {
+      if (redo) {
+        remember(draftHistory, drawing.slice(), false);
+        const snapshot = draftRedo.pop();
+        drawing = snapshot.points;
+        editingDraft = snapshot.editing;
+      } else {
+        remember(draftRedo, { points: drawing.slice(), editing: editingDraft }, false);
+        if (draftHistory.length) drawing = draftHistory.pop();
+        else if ($("tool").value === "pencil") drawing = [];
+        else drawing = drawing.slice(0, -1);
+        if (!drawing.length) editingDraft = false;
+      }
       draftVertex = null;
-      if (!drawing.length) editingDraft = false;
-      message("Последнее действие отменено.");
-      draw();
+      message(messageText); draw();
       return;
     }
-    if (edit?.history.length) {
-      edit.contour = edit.history.pop();
+    const fromEdit = redo ? edit?.redo : edit?.history;
+    if (fromEdit?.length) {
+      remember(redo ? edit.history : edit.redo, structuredClone(edit.contour), false);
+      edit.contour = fromEdit.pop();
       edit.vertex = null;
       $("kind").value = edit.contour.label;
       $("clipped").checked = edit.contour.clipped;
       if (edit.contour.stroke_width) $("width").value = String(edit.contour.stroke_width);
-      message("Последняя правка отменена.");
-      draw();
+      message(messageText); draw();
       return;
     }
-    const id = activeId(), previous = history.get(id);
-    if (!previous?.length) { message("На этом снимке пока нечего отменять."); return; }
-    const restored = previous.pop();
+    const id = activeId(), from = redo ? redoHistory : history, to = redo ? history : redoHistory;
+    const stack = from.get(id);
+    if (!stack?.length) return;
+    const reverse = to.get(id) || [];
+    remember(reverse, state.get(id), false);
+    to.set(id, reverse);
+    const restored = stack.pop();
     if (restored) state.set(id, restored);
     else state.delete(id);
     edit = null;
     selected = holeFor = -1;
     $("clipped").checked = false;
-    if (reviewing) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
-    message("Последнее действие отменено.");
+    if (canReview) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
+    message(messageText);
     persist();
     refreshList(); draw();
   }
@@ -1038,6 +1074,7 @@ function start(catalog, role, training = null, web = null) {
 
   function addPoint(point, minimum) {
     if (drawing.length < 3000 && (!drawing.length || distance(drawing.at(-1), point) > minimum)) {
+      draftRedo.length = 0;
       drawing.push(point);
     }
   }
@@ -1336,7 +1373,7 @@ function start(catalog, role, training = null, web = null) {
     if (!canNavigate()) return;
     const entries = canReview ? [...state.values()] : groupImages().map(item => state.get(item.id)).filter(Boolean);
     if (!entries.length) { message("В этой группе пока нет разметки.", true); return; }
-    if (training) return;
+    if (web?.catalog || training) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(bundle(entries, canReview), null, 2)], { type: "application/json" }));
     const file = document.createElement("a");
     file.href = url;
@@ -1349,7 +1386,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   async function importJson(input, expectingModelDraft = false) {
-    if (readOnly || training) return;
+    if (web?.catalog || training) return;
     const file = input.files[0];
     input.value = "";
     if (!file) return;
@@ -1382,7 +1419,7 @@ function start(catalog, role, training = null, web = null) {
         history.clear();
       } else {
         if ([...imported.keys()].some(id => state.has(id)) && !confirm("Заменить сохранённую разметку этих снимков?")) return;
-        imported.forEach((entry, id) => { state.set(id, entry); history.delete(id); });
+        imported.forEach((entry, id) => { state.set(id, entry); history.delete(id); redoHistory.delete(id); });
       }
       locateImage(first);
       message(legacy ? "Контуры загружены. Проверь весь кадр: прежняя отметка сброшена."
@@ -1390,8 +1427,8 @@ function start(catalog, role, training = null, web = null) {
       persist();
     } catch (error) { message(error.message, true); }
   }
-  $("file").onchange = event => importJson(event.target);
-  $("modelDraftFile").onchange = event => importJson(event.target, true);
+  $("file")?.addEventListener("change", event => importJson(event.target));
+  $("modelDraftFile")?.addEventListener("change", event => importJson(event.target, true));
 
   $("group").onchange = () => {
     if (!canNavigate()) { $("group").value = String(group); return; }
@@ -1410,12 +1447,20 @@ function start(catalog, role, training = null, web = null) {
   function fitMap() {
     if (training) return;
     const bounds = viewport.getBoundingClientRect();
-    const height = Math.max(180, Math.min(0.72 * window.innerHeight, window.innerHeight - bounds.top - window.scrollY - 16));
+    const stage = $("editorStage");
+    const remaining = window.innerHeight - bounds.top - window.scrollY - 34;
+    const height = Math.floor(Math.max(180, stage ? remaining : Math.min(0.72 * window.innerHeight, remaining)));
     const width = Math.min(bounds.width - 2, (height - 2) * canvas.width / canvas.height);
     if (width <= 0) return;
-    viewport.style.maxHeight = Math.floor(height) + "px";
+    viewport.style.maxHeight = height + "px";
     canvas.style.width = Math.floor(width * Number(zoom.value) / 100) + "px";
     canvas.style.marginInline = "auto";
+    if (stage) {
+      viewport.style.height = height + "px";
+      const layout = stage.parentElement;
+      layout.style.setProperty("--tools-top", bounds.top - layout.getBoundingClientRect().top + 8 + "px");
+      layout.style.setProperty("--tools-height", Math.max(160, height - 16) + "px");
+    }
   }
   zoom.onchange = () => {
     interactions?.reset();
@@ -1423,15 +1468,30 @@ function start(catalog, role, training = null, web = null) {
     else fitMap();
   };
   window.addEventListener("resize", fitMap);
+  if ($("editorStage")) {
+    const controls = new ResizeObserver(fitMap);
+    controls.observe($("editorNavigation"));
+    controls.observe($("mapActions"));
+  }
+  $("holeFillKind").append(new Option("Выбери класс", ""));
   for (const choice of $("kind").options) {
     choice.textContent = "■ " + choice.textContent;
     choice.style.color = LABELS[choice.value][1];
+    $("holeFillKind").append(choice.cloneNode(true));
   }
+  $("fillHoleNow").onchange = draw;
+  $("holeFillKind").onchange = event => { event.target.style.color = LABELS[event.target.value]?.[1] ?? ""; };
+  $("undoAction").onclick = () => undo();
+  $("redoAction").onclick = () => undo(true);
+  if (readOnly) $("undoAction").parentElement.hidden = true;
   for (const button of document.querySelectorAll(".width-step")) button.onclick = () => {
     const range = $(button.dataset.range);
+    const previous = range.value;
     if (Number(button.dataset.step) > 0) range.stepUp();
     else range.stepDown();
+    if (range.value === previous) return;
     range.dispatchEvent(new Event("input", { bubbles: true }));
+    range.dispatchEvent(new Event("change", { bubbles: true }));
   };
   const interactions = window.annotationEditorInteractions?.({
     canvas, viewport, zoom, isDragging: () => Boolean(drag), menuFor: contourMenu,
@@ -1492,6 +1552,8 @@ function start(catalog, role, training = null, web = null) {
     if (!canNavigate()) return;
     copyingHole = false;
     holeFor = selected;
+    $("fillHoleNow").checked = false;
+    $("holeFillKind").value = "";
     if (!["points", "pencil"].includes($("tool").value)) $("tool").value = "points";
     draw();
   };
@@ -1552,6 +1614,29 @@ function start(catalog, role, training = null, web = null) {
     edit.vertex = null;
     draw();
   };
+  $("snapEdit").onclick = () => {
+    if (!edit || drag || edit.contour.stroke_width) return;
+    const neighbors = neighboringContours(edit.index);
+    let candidate = snapContour(edit.contour, neighbors, 3 * displayUnit());
+    if (JSON.stringify(candidate.points) === JSON.stringify(edit.contour.points)) {
+      message("Нет соседних границ достаточно близко."); return;
+    }
+    try {
+      if (validContour(candidate, size) && firstConflict(candidate, neighbors) !== -1) {
+        const parts = geometry.subtractOccupied(candidate, neighbors);
+        candidate = parts.length === 1 ? parts[0] : null;
+      }
+    } catch (_) { candidate = null; }
+    if (!candidate || !canSaveContour(candidate, active(), edit.index)) {
+      message("Подгонка изменила бы форму или создала пересечение. Контур сохранён как был.", true);
+      return;
+    }
+    remember(edit.history, structuredClone(edit.contour));
+    edit.contour = candidate;
+    edit.vertex = null;
+    message("Контур подогнан к соседним границам.");
+    draw();
+  };
   $("simplifyEdit").onclick = () => {
     if (!edit || drag) return;
     const item = edit.contour;
@@ -1588,11 +1673,10 @@ function start(catalog, role, training = null, web = null) {
       if (!event.repeat) $("showOriginal").click();
       return;
     }
-    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
-        (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["KeyZ", "KeyY"].includes(event.code)) {
       if (event.target.isContentEditable || event.target.closest?.("textarea, input[type=text]")) return;
       event.preventDefault();
-      if (!event.repeat) undo();
+      if (!event.repeat) undo(event.shiftKey || event.code === "KeyY");
       return;
     }
     if (event.key === "Escape" && pendingReviewText) {
@@ -1703,9 +1787,9 @@ function start(catalog, role, training = null, web = null) {
   }
   $("accept").onclick = () => review("accepted");
   $("returnReview").onclick = () => review("changes_requested");
-  $("export").onclick = download;
-  $("import").onclick = () => { if (canNavigate()) $("file").click(); };
-  $("importModelDraft").onclick = () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); };
+  $("export")?.addEventListener("click", download);
+  $("import")?.addEventListener("click", () => { if (canNavigate()) $("file").click(); });
+  $("importModelDraft")?.addEventListener("click", () => { if (!reviewing && canNavigate()) $("modelDraftFile").click(); });
   window.annotationHasPendingWork = () => Boolean(suggestion || drawing.length || edit || drag || holeFor >= 0 ||
     localSaveFailed || (!web?.feedbackOnly && noteDrafts.size));
   window.annotationExportFinished = (saved, cancelled) => {
@@ -1738,7 +1822,7 @@ function start(catalog, role, training = null, web = null) {
     reset: () => {
       const id = activeId();
       state.delete(id);
-      history.delete(id);
+      history.delete(id); redoHistory.delete(id);
       persist();
       original = false;
       openImage();

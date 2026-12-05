@@ -15,8 +15,45 @@
 .contour-menu button { padding: 5px 7px; text-align: left; border: 0; border-radius: 4px; background: none; }
 .contour-menu button:hover, .contour-menu button:focus-visible { background: #37485f; }
 .contour-menu button.danger { color: #ffc4b8; }
-#pencilTool, #roadTool { display:grid; grid-template-columns:auto minmax(50px, 1fr) auto auto; }
+#pencilTool, #roadTool, #reviewWidthControls { display:grid; grid-template-columns:auto minmax(50px, 1fr) auto auto; }
 #pencilTool label, #roadTool label { grid-column:1 / -1; }
-#pencilTool input, #roadTool input { width:100%; }
-#pencilTool output, #roadTool output { white-space:nowrap; }
+#pencilTool input, #roadTool input, #reviewWidthControls input { width:100%; }
+#pencilTool output, #roadTool output, #reviewWidthControls output { white-space:nowrap; }
 .width-step { min-width:2rem; padding:.18rem .4rem; }
+.history-actions { gap:4px; }
+.history-actions button { min-width:2.2rem; padding:3px 6px; font-size:1.25rem; line-height:1.3; }
+
+.portal-editor { max-width:none; padding:8px 12px; }
+.portal-editor #pageTitle { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
+.portal-editor main { position:relative; grid-template-columns: minmax(155px, 186px) minmax(0, 1fr); gap:12px; align-items:start; }
+.portal-editor #editorStage { min-width:0; padding:10px 10px 4px; }
+.portal-editor #editorTools {
+  position:absolute;
+  z-index:1;
+  top:var(--tools-top, 104px);
+  right:18px;
+  width:min(304px, calc(100% - 34px));
+  max-height:var(--tools-height, 70vh);
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-color:#67758a #20262e;
+  background:#20262ef7;
+  box-shadow:0 6px 22px #0e131ba8;
+}
+.portal-editor #editorTools input[type="text"] {
+  min-width:0;
+  border:1px solid #53647c;
+  border-radius:6px;
+  color:inherit;
+  background:#2c3747;
+  padding:6px 8px;
+}
+.portal-editor #toggleEditorTools { display:grid; width:2.3rem; min-height:2.2rem; place-items:center; padding:4px; }
+.portal-editor #toggleEditorTools[aria-expanded="true"] { border-color:#a6bde0; background:#3a4d69; }
+.tools-panel-icon { display:block; width:17px; height:13px; border:1.5px solid currentColor; border-radius:2px; }
+.tools-panel-icon::after { content:""; display:block; width:5px; height:100%; margin-left:auto; border-left:1.5px solid currentColor; background:#b1c8f44d; }
+@media(max-width:850px) {
+  .portal-editor main { grid-template-columns:minmax(0,1fr); }
+  .portal-editor #sceneSummary { grid-row:2; }
+  .portal-editor #editorStage { grid-row:1; }
+}

@@ -66,15 +66,15 @@
       <div id="classAreas" aria-label="Доля от всего снимка"></div>
       <button id="showUnmarked" aria-pressed="false">Подсветить неразмеченное</button>
     </aside>
-    <section aria-label="Спутниковый снимок">
-      <div class="row">
+    <section id="editorStage" aria-label="Спутниковый снимок">
+      <div class="row" id="editorNavigation">
         <label for="group">Группа</label><select id="group"></select>
         <button id="prev" title="Предыдущий снимок">←</button>
         <label for="image">Снимок</label><select id="image"></select>
         <button id="next" title="Следующий снимок">→</button>
         <label for="zoom">Масштаб</label><select id="zoom"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>
       </div>
-      <div class="row" style="margin-top: 10px" aria-label="Действие на снимке">
+      <div class="row" style="margin-top: 10px" aria-label="Действие на снимке" id="mapActions">
         <div class="row annotation-only" id="modes">
         <button id="modeDraw" aria-pressed="false">Строить контур</button>
         <button id="modeEdit" aria-pressed="false">Править контур</button>
@@ -82,12 +82,18 @@
         <button id="addHole" title="Просвет внутри выбранного замкнутого контура">Вырезать просвет</button>
         <button id="copyHole" aria-pressed="false">Контур по просвету</button>
         </div>
+        <div class="row history-actions" aria-label="История правок">
+          <button type="button" id="undoAction" aria-label="Отменить последнее действие" title="Отменить последнее действие (Ctrl+Z)">↶</button>
+          <button type="button" id="redoAction" aria-label="Повторить отменённое действие" title="Повторить отменённое действие (Ctrl+Shift+Z)">↷</button>
+        </div>
         <button id="showOriginal" aria-pressed="false" aria-keyshortcuts="Space" title="Показать исходный снимок (Пробел)" style="margin-left: auto">Показать оригинал</button>
+        <button type="button" id="toggleEditorTools" aria-controls="editorTools" aria-expanded="true"
+          aria-label="Скрыть панель инструментов" title="Скрыть панель инструментов"><span class="tools-panel-icon" aria-hidden="true"></span></button>
       </div>
       <div class="viewport"><canvas id="map" width="900" height="900" tabindex="0" aria-label="Снимок для разметки"></canvas></div>
       <div id="status" role="status"></div>
     </section>
-    <aside class="stack" aria-label="Управление разметкой">
+    <aside class="stack" id="editorTools" aria-label="Управление разметкой">
       <h2 id="imageTitle"></h2>
       <p class="hint" id="imageDetails"></p>
       <p class="hint review-returned" id="draftNotice" hidden>Черновые контуры модели. Проверь весь снимок, исправь границы и добавь пропущенные объекты.</p>
@@ -134,6 +140,12 @@
         <button id="removeVertex">Убрать вершину</button><button id="cancelEdit">Отменить правку</button>
         <button id="removeHole" hidden>Удалить просвет</button>
         <button id="simplifyEdit" hidden>Упростить вершины</button>
+        <button id="snapEdit">Прильнуть к границам</button>
+      </div>
+      <div id="holeFillControls" class="stack separator" hidden>
+        <label class="check"><input id="fillHoleNow" type="checkbox"> Сразу разметить просвет</label>
+        <label for="holeFillKind" id="holeFillLabel" hidden>Что внутри</label>
+        <select id="holeFillKind" hidden></select>
       </div>
       <ul id="objects" aria-label="Сохранённые контуры"></ul>
       <p id="feedback" class="hint" hidden></p>
@@ -145,8 +157,10 @@
           <p class="hint" id="reviewState"></p>
           <p class="hint" id="reviewDuration" hidden></p>
           <label for="reviewMarkWidth">Толщина пометки</label>
-          <div class="row"><input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
-            <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>
+          <div class="row" id="reviewWidthControls"><button type="button" class="width-step" data-range="reviewMarkWidth" data-step="-1" aria-label="Уменьшить толщину пометки">−</button>
+        <input id="reviewMarkWidth" type="range" min="1" max="8" value="2">
+            <button type="button" class="width-step" data-range="reviewMarkWidth" data-step="1" aria-label="Увеличить толщину пометки">+</button>
+        <output id="reviewMarkWidthValue" for="reviewMarkWidth">2 пикс.</output></div>
           <div class="row">
             <button id="markReview" aria-pressed="false">Пометить на снимке</button>
             <button id="undoReviewMark">Убрать последнюю пометку</button>
@@ -166,10 +180,6 @@
           <div class="row" id="reviewVerdictActions"><button id="accept" class="primary">Принять снимок</button><button id="returnReview">На доработку</button></div>
         </div>
         <p class="hint" id="progress"></p>
-        <div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>
-        <button id="importModelDraft" class="annotation-only">Загрузить черновик модели</button>
-        <input id="file" type="file" accept=".json,application/json" hidden>
-        <input id="modelDraftFile" type="file" accept=".json,application/json" hidden>
       </div>
     </aside>
   </main>
@@ -178,6 +188,7 @@
   <script src="geometry.js"></script>
   <script src="regions.js"></script>
   <script src="interactions.js"></script>
+  <script src="snap-contour.js"></script>
   <script src="annotation.js"></script>
 </body>
 </html>
