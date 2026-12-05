@@ -52,6 +52,8 @@ form {display:grid;gap:.85rem}
 .tool-bar h1 {font-size:1.1rem;margin:0 auto 0 0}
 .tool-bar textarea {margin-left:auto;width:min(26rem,100%);height:2.6rem}
 .table {display:grid;gap:.45rem;margin:1rem 0}
+.group-filter {display:flex;align-items:center;gap:.45rem;width:fit-content;margin-top:.9rem;cursor:pointer}
+.group-filter input {width:auto;margin:0;accent-color:var(--mint)}
 .tile {display:flex;align-items:center;gap:1rem;justify-content:space-between;padding:.7rem 1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.55rem;min-height:3.35rem}
 .tile p,.tile h2 {margin:0}
 .tile .actions {display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;justify-content:flex-end}

@@ -157,6 +157,7 @@ function showGroups(groups) {
     $('main').append(button('Продолжить из JSON', () => input.click()), input);
   }
   const rows = node('div', '', 'table');
+  const acceptedRows = [];
   const listed = annotate ? (work ? groups.filter(item => item.status !== 'available') :
     groups.filter(item => item.status === 'available').sort((first, second) => Number(second.practice) - Number(first.practice))) : groups;
   for (const group of listed) {
@@ -185,13 +186,34 @@ function showGroups(groups) {
       }));
     }
     const message = group.note || [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
-    rows.append(tile(group.name, message, actions));
+    const row = tile(group.name, message, actions);
+    rows.append(row);
+    if (group.status === 'accepted') acceptedRows.push(row);
   }
   if (!rows.children.length) {
     if (work) rows.append(tile('Нет групп в работе', 'Выбери свободную группу во вкладке «Группы».', [button('К группам', () => go('groups'))]));
     else rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
   }
-  $('main').append(rows);
+  if (user.role === 'admin') {
+    const key = `agrovision-hide-accepted-${user.id}`;
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    try { toggle.checked = localStorage.getItem(key) === '1'; } catch (_) {}
+    const filter = node('label', '', 'group-filter');
+    filter.append(toggle, node('span', 'Скрыть принятые'));
+    const empty = node('p', 'Все принятые группы скрыты.', 'muted');
+    empty.setAttribute('role', 'status');
+    const filterRows = () => {
+      for (const row of acceptedRows) row.hidden = toggle.checked;
+      empty.hidden = !toggle.checked || !acceptedRows.length || acceptedRows.length !== listed.length;
+    };
+    toggle.onchange = () => {
+      try { localStorage.setItem(key, toggle.checked ? '1' : '0'); } catch (_) {}
+      filterRows();
+    };
+    filterRows();
+    $('main').append(filter, rows, empty);
+  } else $('main').append(rows);
 }
 
 function download(file, name) {
