@@ -9,7 +9,7 @@ const LABELS = {
   uncultivated_field: ["Необрабатываемое поле", "#e2b9e7"], cloud: ["Облако", "#eef2fa"],
   cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],
   mountain: ["Гора / возвышенность", "#c7946a"], water: ["Вода", "#92c9f6"],
-  road: ["Дорога", "#c9b7ed"], buildings: ["Застройка", "#edaeae"],
+  road: ["Дорога", "#c9b7ed"], railway: ["Железная дорога (рельсы)", "#c6cbd5"], buildings: ["Застройка", "#edaeae"],
 };
 const REVIEW_COLOR = "#ff8b7f";
 const SELECTION_COLOR = "#c0d7ff";
@@ -18,7 +18,8 @@ const UNDO_LIMIT = 40;
 const ROAD_VERTEX_LIMIT = 96;
 const geometry = typeof document === "undefined" ? require("./geometry.js") : annotationGeometry;
 const masksVisibility = label => label === "cloud" || label === "cloud_shadow";
-const isMarkerLabel = label => label === "road" || label === "water";
+const usesDefaultMarker = label => label === "road" || label === "railway";
+const isMarkerLabel = label => usesDefaultMarker(label) || label === "water";
 const validPoint = (point, size) => Array.isArray(point) && point.length === 2 &&
   point.every((value, axis) => Number.isFinite(value) && value >= 0 && value <= size[axis]);
 
@@ -764,7 +765,7 @@ function start(catalog, role, training = null, web = null) {
       : edit ? "Щёлкни ребро, чтобы добавить вершину. Перетащи её, выбери другой контур для сохранения или нажми Esc для отмены."
       : mode === "edit" ? "Нажми на область или границу, чтобы начать правку."
       : mode === "select" ? "Нажми на контур, чтобы найти его в списке."
-      : marker ? "Зажми и проведи по центру дороги или русла. Толщину можно изменить."
+      : marker ? "Зажми и проведи по центру дороги, железнодорожного пути или русла. Толщину можно изменить."
       : contour ? "Щёлкни в свободной области между контурами. Проверь форму перед сохранением."
       : fill ? "Щёлкни внутри объекта. Проверь предложенный контур перед сохранением."
       : pencil ? "Обведи участок и отпусти у белого кружка. Открытую линию можно завершить кнопкой «Замкнуть контур»."
@@ -1651,7 +1652,7 @@ function start(catalog, role, training = null, web = null) {
     if (edit && edit.contour.label !== $("kind").value) {
       remember(edit.history, structuredClone(edit.contour));
       edit.contour.label = $("kind").value;
-    } else if (!edit && mode === "draw" && !copyingHole && $("kind").value === "road") {
+    } else if (!edit && mode === "draw" && !copyingHole && usesDefaultMarker($("kind").value)) {
       $("tool").value = "marker";
     }
     draw();

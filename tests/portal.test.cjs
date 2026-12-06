@@ -76,7 +76,8 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const frameWithLandCover = coveredEntry('S001', 285);
     frameWithLandCover.polygons.push(
       { label: 'meadow', clipped: true, points: [[285, 0], [293, 0], [293, 300], [285, 300]] },
-      { label: 'mountain', clipped: true, points: [[293, 0], [300, 0], [300, 300], [293, 300]] }
+      { label: 'mountain', clipped: true, points: [[293, 0], [296, 0], [296, 300], [293, 300]] },
+      { label: 'railway', clipped: true, points: [[298, 0], [298, 300]], stroke_width: 3 }
     );
     const oldJson = annotationBundle(groups[0], [frameWithLandCover]);
     const revised = await call('groups/01-01/draft', { token: worker, method: 'PUT', body: { revision: one.revision, annotations: oldJson } });
@@ -109,6 +110,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.deepEqual(editable.annotations.images[0].review_mark_kinds, ['arrow']);
     assert.equal(editable.annotations.images[0].polygons[1].label, 'meadow');
     assert.equal(editable.annotations.images[0].polygons[2].label, 'mountain');
+    assert.deepEqual(editable.annotations.images[0].polygons[3], frameWithLandCover.polygons[3]);
     const movedNotes = [{ point: [45, 50], text: 'Сверь границу' }];
     const feedback = { revision: editable.revision, note: '', images: [{ id: 'S001', review_marks: [[[10, 10], [30, 60]]],
       review_mark_widths: [3], review_mark_kinds: ['arrow'], review_text_notes: movedNotes, comment: 'Уточни границу.', polygons: [] }] };
@@ -149,6 +151,7 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     assert.equal(exported.workflow, 'independent_review');
     assert.equal(exported.images[0].qa_review.status, 'accepted');
     assert.equal(exported.images[0].polygons[2].label, 'mountain');
+    assert.deepEqual(exported.images[0].polygons[3], frameWithLandCover.polygons[3]);
     assert.equal(exported.sceneTime, undefined);
     const acceptedView = await call('groups/01-01', { token: admin });
     assert.equal(acceptedView.readOnly, true);

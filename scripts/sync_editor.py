@@ -25,6 +25,8 @@ def editor_controls(html, prefix):
         ('<option value="trees">Лес или лесополоса</option>',
          '<option value="trees">Лес или лесополоса</option><option value="meadow">Луг / поляна</option>'
          '<option value="mountain">Гора / возвышенность</option>'),
+        ('<option value="road">Дорога</option>',
+         '<option value="road">Дорога</option><option value="railway">Железная дорога (рельсы)</option>'),
         ('</head>', f'  <link rel="stylesheet" href="{prefix}interactions.css">\n</head>'),
         ('<option value="200">200%</option></select>',
          '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
@@ -461,6 +463,12 @@ def sync(checkout, root):
     src = change(src, [
         ('trees: ["Лес", "#92ceb9"],', 'trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],\n'
          '  mountain: ["Гора / возвышенность", "#c7946a"],'),
+        ('road: ["Дорога", "#c9b7ed"],', 'road: ["Дорога", "#c9b7ed"], railway: ["Железная дорога (рельсы)", "#c6cbd5"],'),
+        ('const isMarkerLabel = label => label === "road" || label === "water";',
+         'const usesDefaultMarker = label => label === "road" || label === "railway";\n'
+         'const isMarkerLabel = label => usesDefaultMarker(label) || label === "water";'),
+        ('Зажми и проведи по центру дороги или русла. Толщину можно изменить.',
+         'Зажми и проведи по центру дороги, железнодорожного пути или русла. Толщину можно изменить.'),
         ('    result.set(image.id, image);', '''    if (image.review_mark_widths !== undefined && (!Array.isArray(image.review_mark_widths) ||
         image.review_mark_widths.length !== image.review_marks?.length ||
         !image.review_mark_widths.every(width => Number.isInteger(width) && width >= 1 && width <= 8))) {
@@ -827,7 +835,7 @@ def sync(checkout, root):
     draw();''', '''    if (edit && edit.contour.label !== $("kind").value) {
       remember(edit.history, structuredClone(edit.contour));
       edit.contour.label = $("kind").value;
-    } else if (!edit && mode === "draw" && !copyingHole && $("kind").value === "road") {
+    } else if (!edit && mode === "draw" && !copyingHole && usesDefaultMarker($("kind").value)) {
       $("tool").value = "marker";
     }
     draw();'''),
@@ -1109,7 +1117,8 @@ def sync(checkout, root):
                              ('На снимке также работает Delete.', 'На снимке также работает Shift + Delete.'),
                              ('Кнопка в строке удаляет весь контур после подтверждения.',
                               'Кнопка в строке и Delete удаляют выбранный контур после подтверждения. В режиме «Удаление» выбери несколько контуров с Shift или кнопкой «Выделить несколько», затем подтверди удаление. Повторный клик снимает выделение с контура.'),
-                             ('Для дороги маркер включается автоматически, для воды его можно выбрать.', 'Для дороги маркер включается автоматически, для воды его можно выбрать. Если удобнее обвести дорогу или реку по границе, переключись на «Точки» и замкни контур.')])
+                             ('Проведи центральную линию по дороге, реке или каналу.', 'Проведи центральную линию по дороге, железнодорожному пути, реке или каналу.'),
+                             ('Для дороги маркер включается автоматически, для воды его можно выбрать.', 'Для обычной и железной дороги маркер включается автоматически, для воды его можно выбрать. Для обводки по границе переключись на «Точки» и замкни контур.')])
         html = change(html, [
             ('<summary>Завершение, файлы и проверка</summary>', '<summary>Завершение и проверка</summary>'),
             ('<div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>',
