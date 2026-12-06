@@ -229,6 +229,10 @@ function start(catalog, role, training = null, web = null) {
   let group = 0, index = 0, drawing = [], currentImage = null, imageLoaded = false;
   let edit = null, drag = null, localSaveFailed = false;
   let marking = false, mode = "select", selected = -1, holeFor = -1;
+  const canDeleteContours = !reviewing && !readOnly && !web?.feedbackOnly;
+  const deletionSelection = new Set();
+  let selectMultiple = false;
+  const deleteConfirm = $("deleteConfirm");
   let original = false, copyingHole = false, editingDraft = false, draftVertex = null;
   let sceneCoverage = null, coverageSource = null, activeCategory = null, showUnmarked = false;
   let suggestion = null, regionRequest = null, imagePixels = null;
@@ -335,15 +339,37 @@ function start(catalog, role, training = null, web = null) {
     $("group").disabled = !groups().length;
   }
 
-  function removeContour(at) {
-    if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+  function removeContours(indices) {
     const entry = active();
-    const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
-    if (selected === at) selected = -1;
-    else if (selected > at) selected--;
-    message("Контур удалён.");
-    changed(updated);
-    refreshList(); draw();
+    const polygons = entry.polygons.filter((_, index) => !indices.has(index));
+    const removed = entry.polygons.length - polygons.length;
+    if (!removed) return;
+    if (edit) {
+      edit = null;
+      $("clipped").checked = false;
+    }
+    selected = indices.has(selected) ? -1 : selected - [...indices].filter(at => at < selected).length;
+    deletionSelection.clear();
+    changed({ ...entry, polygons });
+    refreshList();
+    draw();
+    message(removed === 1 ? "Контур удалён." : "Удалено контуров: " + removed + ".");
+  }
+
+  function removeContour(at) {
+    if (!canDeleteContours || !active().polygons[at] || drag) return;
+    if (edit?.index !== at && !canNavigate()) return;
+    if (confirm("Удалить контур " + (at + 1) + "?")) removeContours(new Set([at]));
+  }
+
+  function toggleDeletion(at, extend) {
+    if (!imageLoaded || original || at < 0) return;
+    if (!deletionSelection.delete(at)) {
+      if (!extend && !selectMultiple) deletionSelection.clear();
+      deletionSelection.add(at);
+    }
+    highlightList(true, at);
+    draw();
   }
 
   function refreshList() {
@@ -399,7 +425,10 @@ function start(catalog, role, training = null, web = null) {
       name.className = "pick";
       name.textContent = String(at + 1) + ". " + LABELS[item.label][0];
       name.style.color = LABELS[item.label][1];
-      name.onclick = () => pick(at, mode === "edit" && !reviewing);
+      name.onclick = event => {
+        if (mode === "delete") toggleDeletion(at, event.shiftKey);
+        else pick(at, mode === "edit" && !reviewing);
+      };
       row.append(name);
       if (!reviewing) {
         const remove = document.createElement("button");
@@ -481,14 +510,16 @@ function start(catalog, role, training = null, web = null) {
     target.fill("evenodd");
   }
 
-  function highlightList(scroll = false) {
-    const list = $("objects");
+  function highlightList(scroll = false, focus = selected) {
+    const list = $("objects"), deleting = mode === "delete";
+    list.classList.toggle("deleting", deleting);
     [...list.children].forEach((row, at) => {
-      row.classList.toggle("selected", at === selected);
-      row.firstElementChild.setAttribute("aria-pressed", String(at === selected));
+      const pressed = deleting ? deletionSelection.has(at) : at === selected;
+      row.classList.toggle("selected", pressed);
+      row.firstElementChild.setAttribute("aria-pressed", String(pressed));
     });
-    if (!scroll || selected < 0 || !list.children[selected]) return;
-    const item = list.children[selected];
+    if (!scroll || focus < 0 || !list.children[focus]) return;
+    const item = list.children[focus];
     const row = item.getBoundingClientRect(), viewport = list.getBoundingClientRect();
     if (row.top < viewport.top) list.scrollTop -= viewport.top - row.top;
     if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
@@ -708,8 +739,14 @@ function start(catalog, role, training = null, web = null) {
     $("modeSelect").setAttribute("aria-pressed", String(mode === "select"));
     $("modeDraw").setAttribute("aria-pressed", String(mode === "draw"));
     $("modeEdit").setAttribute("aria-pressed", String(mode === "edit"));
-    $("addHole").disabled = Boolean(drag) || holeFor >= 0;
-    $("copyHole").disabled = Boolean(drag) || holeFor >= 0 || drawing.length > 0;
+    const deleting = mode === "delete", count = deletionSelection.size;
+    $("modeDelete").setAttribute("aria-pressed", String(deleting));
+    $("deleteTools").hidden = !deleting;
+    $("selectMultiple").setAttribute("aria-pressed", String(selectMultiple));
+    $("deleteSelected").textContent = "Удалить (" + count + ")";
+    $("deleteSelected").disabled = !count || original || !imageLoaded;
+    $("addHole").disabled = deleting || Boolean(drag) || holeFor >= 0;
+    $("copyHole").disabled = deleting || Boolean(drag) || holeFor >= 0 || drawing.length > 0;
     $("copyHole").setAttribute("aria-pressed", String(copyingHole));
     $("showOriginal").setAttribute("aria-pressed", String(original));
     $("showOriginal").textContent = original ? "Показать разметку" : "Показать оригинал";
@@ -719,6 +756,7 @@ function start(catalog, role, training = null, web = null) {
       : movingReviewText ? "Возьми подпись и перетащи её по снимку."
       : marking === "arrow" ? "Протяни от начала стрелки к её острию."
       : marking ? "Нажми или проведи красным по месту, которое нужно проверить."
+      : deleting ? "Щёлкни по контуру на снимке или в списке. Повторный клик снимает выделение."
       : reviewing ? "Нажми на контур, чтобы найти его в списке."
       : copyingHole ? "Выбери метку справа и щёлкни внутри просвета."
       : editingDraft ? "Перетащи вершину линии или щёлкни по отрезку, чтобы добавить вершину."
@@ -738,9 +776,10 @@ function start(catalog, role, training = null, web = null) {
     if (showUnmarked && sceneCoverage) paintAreas(context, sceneCoverage.unmarked, "#ff39b587");
     active().polygons.forEach((item, at) => {
       if (at === selected) return;
+      const queued = deletionSelection.has(at);
       const highlighted = activeCategory === item.label;
-      trace(item.points, highlighted ? "#ffdb70" : LABELS[item.label][1], !item.stroke_width,
-        item.stroke_width, false, item.holes, highlighted);
+      const color = queued ? "#ff8277" : highlighted ? "#ffdb70" : LABELS[item.label][1];
+      trace(item.points, color, !item.stroke_width, item.stroke_width, false, item.holes, queued || highlighted);
     });
     const focus = edit?.contour || active().polygons[selected];
     if (focus) trace(focus.points, activeCategory === focus.label ? "#ffdb70" : SELECTION_COLOR,
@@ -760,6 +799,8 @@ function start(catalog, role, training = null, web = null) {
 
   function openImage() {
     web?.trackScene?.();
+    deletionSelection.clear();
+    selectMultiple = false;
     pendingReviewText = "";
     movingReviewText = false;
     if ($("reviewTextInput")) $("reviewTextInput").value = "";
@@ -1058,6 +1099,7 @@ function start(catalog, role, training = null, web = null) {
     if (restored) state.set(id, restored);
     else state.delete(id);
     edit = null;
+    deletionSelection.clear();
     selected = holeFor = -1;
     $("clipped").checked = false;
     if (canReview) $("reviewNote").value = noteDrafts.get(id) ?? restored?.qa_review?.note ?? "";
@@ -1088,7 +1130,7 @@ function start(catalog, role, training = null, web = null) {
   }
 
   function contourMenu(event) {
-    if (!imageLoaded || original || reviewing || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
+    if (!imageLoaded || original || reviewing || mode === "delete" || drag || marking || suggestion || drawing.length || holeFor >= 0 || copyingHole) return null;
     const at = event ? hitContour(canvasPoint(event)) : selected;
     const entry = active();
     const contour = entry.polygons[at];
@@ -1264,6 +1306,10 @@ function start(catalog, role, training = null, web = null) {
   canvas.onpointerdown = event => {
     if (!imageLoaded || original || event.button !== 0 || drag) return;
     const point = canvasPoint(event);
+    if (mode === "delete") {
+      toggleDeletion(hitContour(point), event.shiftKey);
+      return;
+    }
     if (movingReviewText) {
       const padding = 2 * displayUnit();
       const index = (active().review_text_notes ?? []).findLastIndex(note => {
@@ -1575,6 +1621,7 @@ function start(catalog, role, training = null, web = null) {
     const controls = new ResizeObserver(fitMap);
     controls.observe($("editorNavigation"));
     controls.observe($("mapActions"));
+    controls.observe($("deleteTools"));
   }
   $("holeFillKind").append(new Option("Выбери класс", ""));
   for (const choice of $("kind").options) {
@@ -1620,7 +1667,14 @@ function start(catalog, role, training = null, web = null) {
     if ((edit && !saveEdit()) || !canNavigate()) return;
     copyingHole = false;
     regionRequest = null;
+    if (mode === "delete" || next === "delete") {
+      deletionSelection.clear();
+      selectMultiple = false;
+      selected = -1;
+      if (next === "delete") original = false;
+    }
     mode = next;
+    highlightList();
     marking = movingReviewText = false;
     pendingReviewText = "";
     if (!hadEdit) message("");
@@ -1629,6 +1683,23 @@ function start(catalog, role, training = null, web = null) {
   $("modeSelect").onclick = () => setMode("select");
   $("modeDraw").onclick = () => setMode("draw");
   $("modeEdit").onclick = () => setMode("edit");
+  $("modeDelete").hidden = !canDeleteContours;
+  $("modeDelete").onclick = () => { if (canDeleteContours) setMode("delete"); };
+  $("selectMultiple").onclick = () => {
+    selectMultiple = !selectMultiple;
+    draw();
+  };
+  $("deleteSelected").onclick = () => {
+    if (!canDeleteContours || mode !== "delete" || !deletionSelection.size || !canNavigate()) return;
+    $("deleteTitle").textContent = "Удалить выбранные контуры (" + deletionSelection.size + ")?";
+    deleteConfirm.returnValue = "";
+    deleteConfirm.showModal();
+  };
+  deleteConfirm.addEventListener("close", () => {
+    if (deleteConfirm.returnValue !== "delete" || mode !== "delete") return;
+    removeContours(deletionSelection);
+    canvas.focus({ preventScroll: true });
+  });
   $("copyHole").onclick = () => {
     if (!imageLoaded || reviewing || (edit && !saveEdit()) || !canNavigate()) return;
     marking = movingReviewText = false;
@@ -1772,10 +1843,29 @@ function start(catalog, role, training = null, web = null) {
       else if (suggestion) $("acceptSuggestion").click();
       else if (drawing.length && !fillTool() && !contourTool()) closePolygon();
     }
-    if (event.key === "Delete" && edit) { event.preventDefault(); removeVertex(); }
+    if (event.key === "Delete" && event.shiftKey && edit) {
+      event.preventDefault();
+      if (!event.repeat) removeVertex();
+    }
     if (event.key === "Backspace") { event.preventDefault(); $("undoPoint").click(); }
   };
   document.addEventListener("keydown", event => {
+    if (deleteConfirm.open) return;
+    if (event.key === "Delete" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.repeat && canDeleteContours && imageLoaded && !original && mode !== "delete" &&
+        !marking && !pendingReviewText && !movingReviewText && !copyingHole && selected >= 0 &&
+        !event.target.isContentEditable && !event.target.closest?.("input, textarea, select, dialog, [role=menu]")) {
+      event.preventDefault();
+      removeContour(selected);
+      return;
+    }
+    if (event.key === "Escape" && mode === "delete" && deletionSelection.size) {
+      event.preventDefault();
+      deletionSelection.clear();
+      highlightList();
+      draw();
+      return;
+    }
     if ((event.code === "Space" || event.key === " ") && !event.ctrlKey && !event.altKey && !event.metaKey &&
         !event.target.isContentEditable && !event.target.closest?.("input, textarea, select")) {
       event.preventDefault();
@@ -1868,6 +1958,12 @@ function start(catalog, role, training = null, web = null) {
     draw();
   }
   function activateReviewTool() {
+    if (mode === "delete") {
+      mode = "select";
+      deletionSelection.clear();
+      selectMultiple = false;
+      highlightList();
+    }
     copyingHole = false;
     $("showReviewMarks").checked = true;
     if (original) $("showOriginal").click();

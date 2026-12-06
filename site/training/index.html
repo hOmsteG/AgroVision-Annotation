@@ -105,6 +105,7 @@
         <button id="modeDraw" aria-pressed="false">Строить контур</button>
         <button id="modeEdit" aria-pressed="false">Править контур</button>
         <button id="modeSelect" aria-pressed="true">Выбрать контур</button>
+        <button type="button" id="modeDelete" aria-pressed="false" aria-controls="deleteTools">Удаление</button>
         <button id="addHole" title="Просвет внутри выбранного замкнутого контура">Вырезать просвет</button>
         <button id="copyHole" aria-pressed="false">Контур по просвету</button>
         </div>
@@ -113,6 +114,11 @@
           <button type="button" id="redoAction" aria-label="Повторить отменённое действие" title="Повторить отменённое действие (Ctrl+Shift+Z)">↷</button>
         </div>
         <button id="showOriginal" aria-pressed="false" aria-keyshortcuts="Space" title="Показать исходный снимок (Пробел)" style="margin-left: auto">Показать оригинал</button>
+      </div>
+      <div class="row delete-tools annotation-only" id="deleteTools" hidden>
+        <button type="button" id="selectMultiple" aria-pressed="false">Выделить несколько</button>
+        <span class="hint"><kbd>Shift</kbd> + клик левой кнопкой меняет выбор контура.</span>
+        <button type="button" id="deleteSelected" disabled>Удалить (0)</button>
       </div>
       <div class="viewport"><canvas id="map" width="900" height="900" tabindex="0" aria-label="Снимок для разметки"></canvas></div>
       <div id="status" role="status"></div>
@@ -234,13 +240,13 @@
         <dt>Выбрать контур</dt><dd>Нажатие на объект выделяет его строку справа. Нажатие на строку подсвечивает объект на снимке. Правый клик по контуру открывает меню выбора, правки, просвета и удаления.</dd>
         <dt>Править контур</dt><dd>Щёлкни на объекте, чтобы увидеть вершины. Перетаскивай их или щёлкай по ребру для добавления новой точки.</dd>
         <dt>Сохранить правку</dt><dd>Применяет изменения. При переключении режима или выборе другого объекта корректная правка тоже сохраняется.</dd>
-        <dt>Убрать вершину</dt><dd>Удаляет выбранную вершину. На снимке также работает Delete. Редактор проверяет, что контур остаётся допустимым.</dd>
+        <dt>Убрать вершину</dt><dd>Удаляет выбранную вершину. На снимке также работает Shift + Delete. Редактор проверяет, что контур остаётся допустимым.</dd>
         <dt>Упростить вершины</dt><dd>При длинном контуре сокращает число точек, когда геометрия и соседние границы это позволяют.</dd>
         <dt>Отменить правку</dt><dd>Возвращает сохранённую форму контура. Для отмены последнего действия на текущем снимке используй Ctrl + Z.</dd>
         <dt>Вырезать просвет</dt><dd>Выбери замкнутый контур, например поле. Обведи облако внутри него, не касаясь края, и замкни вырез.</dd>
         <dt>Контур по просвету</dt><dd>Выбери класс, например «Облако», и щёлкни внутри выреза. Редактор создаст отдельный объект по границе просвета.</dd>
         <dt>Удалить просвет</dt><dd>В режиме правки выбери вершину внутреннего кольца. Кнопка удаляет весь вырез. Если в нём есть отдельный объект, сначала проверь перекрытие.</dd>
-        <dt>Удалить</dt><dd>Кнопка в строке удаляет весь контур после подтверждения.</dd>
+        <dt>Удалить</dt><dd>Кнопка в строке и Delete удаляют выбранный контур после подтверждения. В режиме «Удаление» выбери несколько контуров с Shift или кнопкой «Выделить несколько», затем подтверди удаление. Повторный клик снимает выделение с контура.</dd>
       </dl>
     </details>
     <details><summary>Как выбрать класс</summary>
@@ -273,6 +279,16 @@
   <script src="training.js"></script>
   <script src="../editor/interactions.js"></script>
   <script src="../editor/snap-contour.js"></script>
+  <dialog id="deleteConfirm" class="delete-confirm" aria-labelledby="deleteTitle">
+    <form method="dialog">
+      <h2 id="deleteTitle">Удалить выбранные контуры?</h2>
+      <p>Удаление можно отменить через историю правок.</p>
+      <div class="row">
+        <button value="cancel" autofocus>Отмена</button>
+        <button value="delete" class="danger">Подтвердить удаление</button>
+      </div>
+    </form>
+  </dialog>
   <script src="../editor/annotation.js"></script>
 </body>
 </html>

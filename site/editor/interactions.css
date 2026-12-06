@@ -22,6 +22,16 @@
 .width-step { min-width:2rem; padding:.18rem .4rem; }
 .history-actions { gap:4px; }
 .history-actions button { min-width:2.2rem; padding:3px 6px; font-size:1.25rem; line-height:1.3; }
+.delete-tools { gap:6px 10px; margin-top:8px; padding:6px 8px; background:#28262d; border:1px solid #614b52; border-radius:6px; }
+.delete-tools .hint { flex:1 1 14rem; margin:0; }
+.delete-tools kbd { padding:1px 4px; border:1px solid #667084; border-radius:3px; }
+#modeDelete[aria-pressed="true"], #deleteSelected:enabled, .delete-confirm .danger { background:#643b41; border-color:#d98a8a; color:#fff0ed; }
+#deleteSelected { min-width:7rem; }
+#objects.deleting li button:not(.pick) { display:none; }
+#objects.deleting li.selected { background:#553840; border-color:#d98a8a; }
+.delete-confirm { width:min(24rem, calc(100% - 2rem)); padding:16px; color:inherit; background:#20262e; border:1px solid #697387; border-radius:8px; }
+.delete-confirm::backdrop { background:#10131ac4; }
+.delete-confirm form > .row { justify-content:flex-end; }
 
 .portal-editor { max-width:none; padding:8px 12px; }
 .portal-editor #pageTitle { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }

@@ -80,6 +80,7 @@
         <button id="modeDraw" aria-pressed="false">Строить контур</button>
         <button id="modeEdit" aria-pressed="false">Править контур</button>
         <button id="modeSelect" aria-pressed="true">Выбрать контур</button>
+        <button type="button" id="modeDelete" aria-pressed="false" aria-controls="deleteTools">Удаление</button>
         <button id="addHole" title="Просвет внутри выбранного замкнутого контура">Вырезать просвет</button>
         <button id="copyHole" aria-pressed="false">Контур по просвету</button>
         </div>
@@ -90,6 +91,11 @@
         <button id="showOriginal" aria-pressed="false" aria-keyshortcuts="Space" title="Показать исходный снимок (Пробел)" style="margin-left: auto">Показать оригинал</button>
         <button type="button" id="toggleEditorTools" aria-controls="editorTools" aria-expanded="true"
           aria-label="Скрыть панель инструментов" title="Скрыть панель инструментов"><span class="tools-panel-icon" aria-hidden="true"></span></button>
+      </div>
+      <div class="row delete-tools annotation-only" id="deleteTools" hidden>
+        <button type="button" id="selectMultiple" aria-pressed="false">Выделить несколько</button>
+        <span class="hint"><kbd>Shift</kbd> + клик левой кнопкой меняет выбор контура.</span>
+        <button type="button" id="deleteSelected" disabled>Удалить (0)</button>
       </div>
       <div class="viewport"><canvas id="map" width="900" height="900" tabindex="0" aria-label="Снимок для разметки"></canvas></div>
       <div id="status" role="status"></div>
@@ -192,6 +198,16 @@
   <script src="regions.js"></script>
   <script src="interactions.js"></script>
   <script src="snap-contour.js"></script>
+  <dialog id="deleteConfirm" class="delete-confirm" aria-labelledby="deleteTitle">
+    <form method="dialog">
+      <h2 id="deleteTitle">Удалить выбранные контуры?</h2>
+      <p>Удаление можно отменить через историю правок.</p>
+      <div class="row">
+        <button value="cancel" autofocus>Отмена</button>
+        <button value="delete" class="danger">Подтвердить удаление</button>
+      </div>
+    </form>
+  </dialog>
   <script src="annotation.js"></script>
 </body>
 </html>

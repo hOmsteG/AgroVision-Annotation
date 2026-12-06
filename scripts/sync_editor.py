@@ -37,6 +37,25 @@ def editor_controls(html, prefix):
         <button id="showOriginal"'''),
         ('<button id="simplifyEdit" hidden>Упростить вершины</button>',
          '<button id="simplifyEdit" hidden>Упростить вершины</button>\n        <button id="snapEdit">Прильнуть к границам</button>'),
+        ('        <button id="addHole"', '''        <button type="button" id="modeDelete" aria-pressed="false" aria-controls="deleteTools">Удаление</button>
+        <button id="addHole"'''),
+        ('      <div class="viewport"><canvas', '''      <div class="row delete-tools annotation-only" id="deleteTools" hidden>
+        <button type="button" id="selectMultiple" aria-pressed="false">Выделить несколько</button>
+        <span class="hint"><kbd>Shift</kbd> + клик левой кнопкой меняет выбор контура.</span>
+        <button type="button" id="deleteSelected" disabled>Удалить (0)</button>
+      </div>
+      <div class="viewport"><canvas'''),
+        (f'  <script src="{prefix}annotation.js"></script>', '''  <dialog id="deleteConfirm" class="delete-confirm" aria-labelledby="deleteTitle">
+    <form method="dialog">
+      <h2 id="deleteTitle">Удалить выбранные контуры?</h2>
+      <p>Удаление можно отменить через историю правок.</p>
+      <div class="row">
+        <button value="cancel" autofocus>Отмена</button>
+        <button value="delete" class="danger">Подтвердить удаление</button>
+      </div>
+    </form>
+  </dialog>
+''' + f'  <script src="{prefix}annotation.js"></script>'),
         ('      <ul id="objects"', '''      <div id="holeFillControls" class="stack separator" hidden>
         <label class="check"><input id="fillHoleNow" type="checkbox"> Сразу разметить просвет</label>
         <label for="holeFillKind" id="holeFillLabel" hidden>Что внутри</label>
@@ -52,6 +71,168 @@ def editor_controls(html, prefix):
         closing = f'<output id="{slider}Value"'
         html = change(html, [(closing, f'<button type="button" class="width-step" data-range="{slider}" data-step="1" aria-label="Увеличить толщину {label}">+</button>\n        {closing}')])
     return html
+
+
+def deletion_tools(src):
+    return change(src, [
+        ('  let marking = false, mode = "select", selected = -1, holeFor = -1;', '''  let marking = false, mode = "select", selected = -1, holeFor = -1;
+  const canDeleteContours = !reviewing && !readOnly && !web?.feedbackOnly;
+  const deletionSelection = new Set();
+  let selectMultiple = false;
+  const deleteConfirm = $("deleteConfirm");'''),
+        ('''  function removeContour(at) {
+    if (!canNavigate() || !confirm("Удалить контур " + (at + 1) + "?")) return;
+    const entry = active();
+    const updated = { ...entry, polygons: entry.polygons.filter((_, index) => index !== at) };
+    if (selected === at) selected = -1;
+    else if (selected > at) selected--;
+    message("Контур удалён.");
+    changed(updated);
+    refreshList(); draw();
+  }''', '''  function removeContours(indices) {
+    const entry = active();
+    const polygons = entry.polygons.filter((_, index) => !indices.has(index));
+    const removed = entry.polygons.length - polygons.length;
+    if (!removed) return;
+    if (edit) {
+      edit = null;
+      $("clipped").checked = false;
+    }
+    selected = indices.has(selected) ? -1 : selected - [...indices].filter(at => at < selected).length;
+    deletionSelection.clear();
+    changed({ ...entry, polygons });
+    refreshList();
+    draw();
+    message(removed === 1 ? "Контур удалён." : "Удалено контуров: " + removed + ".");
+  }
+
+  function removeContour(at) {
+    if (!canDeleteContours || !active().polygons[at] || drag) return;
+    if (edit?.index !== at && !canNavigate()) return;
+    if (confirm("Удалить контур " + (at + 1) + "?")) removeContours(new Set([at]));
+  }
+
+  function toggleDeletion(at, extend) {
+    if (!imageLoaded || original || at < 0) return;
+    if (!deletionSelection.delete(at)) {
+      if (!extend && !selectMultiple) deletionSelection.clear();
+      deletionSelection.add(at);
+    }
+    highlightList(true, at);
+    draw();
+  }'''),
+        ('      name.onclick = () => pick(at, mode === "edit" && !reviewing);', '''      name.onclick = event => {
+        if (mode === "delete") toggleDeletion(at, event.shiftKey);
+        else pick(at, mode === "edit" && !reviewing);
+      };'''),
+        ('''  function highlightList(scroll = false) {
+    const list = $("objects");
+    [...list.children].forEach((row, at) => {
+      row.classList.toggle("selected", at === selected);
+      row.firstElementChild.setAttribute("aria-pressed", String(at === selected));
+    });
+    if (!scroll || selected < 0 || !list.children[selected]) return;
+    const item = list.children[selected];''', '''  function highlightList(scroll = false, focus = selected) {
+    const list = $("objects"), deleting = mode === "delete";
+    list.classList.toggle("deleting", deleting);
+    [...list.children].forEach((row, at) => {
+      const pressed = deleting ? deletionSelection.has(at) : at === selected;
+      row.classList.toggle("selected", pressed);
+      row.firstElementChild.setAttribute("aria-pressed", String(pressed));
+    });
+    if (!scroll || focus < 0 || !list.children[focus]) return;
+    const item = list.children[focus];'''),
+        ('    $("modeEdit").setAttribute("aria-pressed", String(mode === "edit"));', '''    $("modeEdit").setAttribute("aria-pressed", String(mode === "edit"));
+    const deleting = mode === "delete", count = deletionSelection.size;
+    $("modeDelete").setAttribute("aria-pressed", String(deleting));
+    $("deleteTools").hidden = !deleting;
+    $("selectMultiple").setAttribute("aria-pressed", String(selectMultiple));
+    $("deleteSelected").textContent = "Удалить (" + count + ")";
+    $("deleteSelected").disabled = !count || original || !imageLoaded;'''),
+        ('$("addHole").disabled = Boolean(drag)', '$("addHole").disabled = deleting || Boolean(drag)'),
+        ('$("copyHole").disabled = Boolean(drag)', '$("copyHole").disabled = deleting || Boolean(drag)'),
+        ('      : reviewing ? "Нажми на контур, чтобы найти его в списке."', '''      : deleting ? "Щёлкни по контуру на снимке или в списке. Повторный клик снимает выделение."
+      : reviewing ? "Нажми на контур, чтобы найти его в списке."'''),
+        ('''      const highlighted = activeCategory === item.label;
+      trace(item.points, highlighted ? "#ffdb70" : LABELS[item.label][1], !item.stroke_width,
+        item.stroke_width, false, item.holes, highlighted);''', '''      const queued = deletionSelection.has(at);
+      const highlighted = activeCategory === item.label;
+      const color = queued ? "#ff8277" : highlighted ? "#ffdb70" : LABELS[item.label][1];
+      trace(item.points, color, !item.stroke_width, item.stroke_width, false, item.holes, queued || highlighted);'''),
+        ('    web?.trackScene?.();\n    pendingReviewText = "";', '''    web?.trackScene?.();
+    deletionSelection.clear();
+    selectMultiple = false;
+    pendingReviewText = "";'''),
+        ('    edit = null;\n    selected = holeFor = -1;', '''    edit = null;
+    deletionSelection.clear();
+    selected = holeFor = -1;'''),
+        ('    if (!imageLoaded || original || reviewing || drag || marking || suggestion', '    if (!imageLoaded || original || reviewing || mode === "delete" || drag || marking || suggestion'),
+        ('    const point = canvasPoint(event);\n    if (movingReviewText) {', '''    const point = canvasPoint(event);
+    if (mode === "delete") {
+      toggleDeletion(hitContour(point), event.shiftKey);
+      return;
+    }
+    if (movingReviewText) {'''),
+        ('    controls.observe($("mapActions"));', '    controls.observe($("mapActions"));\n    controls.observe($("deleteTools"));'),
+        ('    mode = next;\n    marking = movingReviewText = false;', '''    if (mode === "delete" || next === "delete") {
+      deletionSelection.clear();
+      selectMultiple = false;
+      selected = -1;
+      if (next === "delete") original = false;
+    }
+    mode = next;
+    highlightList();
+    marking = movingReviewText = false;'''),
+        ('  $("modeEdit").onclick = () => setMode("edit");', '''  $("modeEdit").onclick = () => setMode("edit");
+  $("modeDelete").hidden = !canDeleteContours;
+  $("modeDelete").onclick = () => { if (canDeleteContours) setMode("delete"); };
+  $("selectMultiple").onclick = () => {
+    selectMultiple = !selectMultiple;
+    draw();
+  };
+  $("deleteSelected").onclick = () => {
+    if (!canDeleteContours || mode !== "delete" || !deletionSelection.size || !canNavigate()) return;
+    $("deleteTitle").textContent = "Удалить выбранные контуры (" + deletionSelection.size + ")?";
+    deleteConfirm.returnValue = "";
+    deleteConfirm.showModal();
+  };
+  deleteConfirm.addEventListener("close", () => {
+    if (deleteConfirm.returnValue !== "delete" || mode !== "delete") return;
+    removeContours(deletionSelection);
+    canvas.focus({ preventScroll: true });
+  });'''),
+        ('    if (event.key === "Delete" && edit) { event.preventDefault(); removeVertex(); }', '''    if (event.key === "Delete" && event.shiftKey && edit) {
+      event.preventDefault();
+      if (!event.repeat) removeVertex();
+    }'''),
+        ('''  document.addEventListener("keydown", event => {
+    if ((event.code === "Space"''', '''  document.addEventListener("keydown", event => {
+    if (deleteConfirm.open) return;
+    if (event.key === "Delete" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.repeat && canDeleteContours && imageLoaded && !original && mode !== "delete" &&
+        !marking && !pendingReviewText && !movingReviewText && !copyingHole && selected >= 0 &&
+        !event.target.isContentEditable && !event.target.closest?.("input, textarea, select, dialog, [role=menu]")) {
+      event.preventDefault();
+      removeContour(selected);
+      return;
+    }
+    if (event.key === "Escape" && mode === "delete" && deletionSelection.size) {
+      event.preventDefault();
+      deletionSelection.clear();
+      highlightList();
+      draw();
+      return;
+    }
+    if ((event.code === "Space"'''),
+        ('  function activateReviewTool() {\n    copyingHole = false;', '''  function activateReviewTool() {
+    if (mode === "delete") {
+      mode = "select";
+      deletionSelection.clear();
+      selectMultiple = false;
+      highlightList();
+    }
+    copyingHole = false;'''),
+    ])
 
 
 def review_tools(src):
@@ -871,7 +1052,7 @@ def sync(checkout, root):
     ])
     src = src.replace('draftHistory.length = 0;', 'draftHistory.length = draftRedo.length = 0;')
     src = src.replace('history.delete(id);', 'history.delete(id); redoHistory.delete(id);')
-    write(target / 'annotation.js', review_tools(src))
+    write(target / 'annotation.js', deletion_tools(review_tools(src)))
     outer = (editor / 'Разметка.html').read_text(encoding='utf-8')
     outer = change(outer, [
         ('<script src="catalog.js"></script>', '<script src="../load-editor.js"></script>'),
@@ -925,6 +1106,9 @@ def sync(checkout, root):
                       + [('<script src="catalog.js"></script>', '<script src="../load-training.js"></script>\n  <script src="catalog.js"></script>')])
         html = change(html, [('Выбери 100%, 150% или 200%.', 'Выбери масштаб от 100% до 500%.'),
                              ('Нажатие на строку подсвечивает объект на снимке.', 'Нажатие на строку подсвечивает объект на снимке. Правый клик по контуру открывает меню выбора, правки, просвета и удаления.'),
+                             ('На снимке также работает Delete.', 'На снимке также работает Shift + Delete.'),
+                             ('Кнопка в строке удаляет весь контур после подтверждения.',
+                              'Кнопка в строке и Delete удаляют выбранный контур после подтверждения. В режиме «Удаление» выбери несколько контуров с Shift или кнопкой «Выделить несколько», затем подтверди удаление. Повторный клик снимает выделение с контура.'),
                              ('Для дороги маркер включается автоматически, для воды его можно выбрать.', 'Для дороги маркер включается автоматически, для воды его можно выбрать. Если удобнее обвести дорогу или реку по границе, переключись на «Точки» и замкни контур.')])
         html = change(html, [
             ('<summary>Завершение, файлы и проверка</summary>', '<summary>Завершение и проверка</summary>'),
