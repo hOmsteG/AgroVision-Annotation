@@ -4,14 +4,13 @@ const { isIP } = require('node:net');
 const path = require('node:path');
 const { openStore, Problem, MAX_ACTIVE_GROUPS } = require('./store.cjs');
 const { createPayouts, maxReceiptBytes } = require('./payouts.cjs');
-const { readAnnotations, frameSize } = require('../site/editor/annotation.js');
+const { MIN_SUBMIT_COVERAGE, readAnnotations, frameSize } = require('../site/editor/annotation.js');
 const { coverage, interiorsOverlap } = require('../site/editor/geometry.js');
 const grade = require('./grade.cjs');
 const { restoreAnswers } = require('../site/quick/questions.js');
 
 const root = path.resolve(__dirname, '../site');
 const schema = 'agrovision-field-annotations-v1';
-const MIN_SUBMIT_COVERAGE = 90;
 const percentFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const media = { '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
 

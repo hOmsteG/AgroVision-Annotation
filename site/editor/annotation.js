@@ -3,6 +3,7 @@
 const SCHEMA = "agrovision-field-annotations-v1";
 const PREDICTION_WORKFLOW = "model_draft";
 const LEGACY_SIZE = [300, 300];
+const MIN_SUBMIT_COVERAGE = 90;
 const frameSize = item => item?.width && item?.height ? [item.width, item.height] : LEGACY_SIZE;
 const LABELS = {
   field: ["Поле", "#f3d39a"], uncertain: ["Неясно", "#efb58a"],
@@ -52,8 +53,11 @@ function validPolygon(points, size = LEGACY_SIZE) {
 }
 
 const isField = item => item.label === "field" || item.label === "uncultivated_field";
-const qualifies = entry => entry.no_visible_fields ||
-  entry.polygons.some(item => isField(item) || item.label === "uncertain" || masksVisibility(item.label));
+function qualifies(entry, size) {
+  if (entry.no_visible_fields ||
+      entry.polygons.some(item => isField(item) || item.label === "uncertain" || masksVisibility(item.label))) return true;
+  return entry.polygons.length > 0 && geometry.coverage(entry.polygons, size).percent >= MIN_SUBMIT_COVERAGE;
+}
 
 function validContour(item, size = LEGACY_SIZE) {
   if (!item || !Object.hasOwn(LABELS, item.label) || typeof item.clipped !== "boolean") return false;
@@ -94,7 +98,7 @@ function readAnnotations(data, pack, validIds) {
     if (image.no_visible_fields && image.polygons.some(isField)) {
       throw new Error("На снимке уже есть поля. Уберите отметку «Нет видимых полей».");
     }
-    if (image.reviewed && !qualifies(image)) throw new Error("В готовой разметке отсутствуют поля и отметки.");
+    if (image.reviewed && !qualifies(image, size)) throw new Error("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.");
     if ((Object.hasOwn(image, "model_draft") && typeof image.model_draft !== "boolean") ||
         (image.model_draft && image.reviewed)) throw new Error("В JSON неверно указан статус черновика модели.");
     if (image.qa_review !== undefined && !validReview(image.qa_review, image.reviewed)) {
@@ -1504,8 +1508,8 @@ function start(catalog, role, training = null, web = null) {
       message("Разметчик ещё не подтвердил черновик. Верни снимок на доработку.", true);
       return;
     }
-    if (verdict === "accepted" && !qualifies(entry)) {
-      message("Разметка пока неполная. Верни снимок разметчику с замечанием.", true); return;
+    if (verdict === "accepted" && !qualifies(entry, size)) {
+      message("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.", true); return;
     }
     if (verdict === "accepted" && !checkScene(entry)) return;
     if (verdict === "changes_requested" && !note) {
@@ -1897,8 +1901,8 @@ function start(catalog, role, training = null, web = null) {
   $("reviewed").onclick = () => {
     if (!imageLoaded || !canNavigate()) return;
     const entry = active();
-    if (!qualifies(entry)) {
-      message("Добавь поле, спорную зону или отметь, что полей не видно.", true); return;
+    if (!qualifies(entry, size)) {
+      message("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.", true); return;
     }
     if (!checkScene(entry)) return;
     message("Разметка отмечена готовой.");
@@ -2054,7 +2058,7 @@ function start(catalog, role, training = null, web = null) {
 }
 
 if (typeof document === "undefined") {
-  module.exports = { frameSize, validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
+  module.exports = { MIN_SUBMIT_COVERAGE, frameSize, validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
 } else {
   const web = window.agroWeb;
   if (web?.catalog || typeof ANNOTATION_CATALOG !== "undefined") {

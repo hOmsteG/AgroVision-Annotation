@@ -248,7 +248,13 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     const secondAccount = await call('session', { token: second });
     assert.equal(secondAccount.balance, 0, 'Practice must not award seeds');
     const partialClaim = await call(partialPath + '/claim', { token: second, method: 'POST' });
-    const twoScenes = annotationBundle(partialGroup, [coveredEntry('PART1'), coveredEntry('PART2')]);
+    const meadow = coveredEntry('PART1', 277);
+    meadow.polygons[0].label = 'meadow';
+    const belowMinimum = coveredEntry('PART1', 269);
+    belowMinimum.polygons[0].label = 'meadow';
+    const twoScenes = annotationBundle(partialGroup, [meadow, coveredEntry('PART2')]);
+    await call(partialPath + '/submit', { token: second, method: 'PUT', body: {
+      revision: partialClaim.revision, annotations: annotationBundle(partialGroup, [belowMinimum, coveredEntry('PART2')]) }, status: 400 });
     await call(partialPath + '/submit', { token: second, method: 'PUT', body: { revision: partialClaim.revision, annotations: twoScenes } });
     const firstReview = await call(partialPath, { token: supervisor });
     const decisions = structuredClone(firstReview.annotations);
@@ -264,7 +270,8 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     await call(partialPath + '/submit', { token: second, method: 'PUT', body: { revision: partialRework.revision, annotations: corrected } });
     const finalReview = await call(partialPath, { token: supervisor });
     const firstScene = finalReview.annotations.images.find(item => item.id === 'PART1');
-    assert.deepEqual(firstScene.polygons, coveredEntry('PART1').polygons);
+    assert.deepEqual(firstScene.polygons, meadow.polygons);
+    assert.equal(firstScene.no_visible_fields, false);
     assert.equal(firstScene.qa_review.status, 'accepted');
     finalReview.annotations.images.find(item => item.id === 'PART2').qa_review = { status: 'accepted', note: '' };
     await call(partialPath + '/review', { token: supervisor, method: 'PUT', body: {
