@@ -224,6 +224,7 @@ function showGroups(groups) {
     }
     const message = [group.range, `${group.size} снимков`, group.sensors?.join(' / '), group.owner].filter(Boolean).join(' · ');
     const row = tile(group.name, message, actions);
+    if (group.annotationFocus) row.firstElementChild.append(node('p', group.annotationFocus, 'muted'));
     if (group.note) row.firstElementChild.append(node('p', group.note, 'muted'));
     rows.append(row);
     if (group.status === 'accepted') acceptedRows.push(row);
