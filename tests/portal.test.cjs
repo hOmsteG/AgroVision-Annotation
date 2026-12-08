@@ -15,7 +15,8 @@ workGroup.images.push({ id: 'S012', width: 300, height: 300 });
 const capPool = Array.from({ length: 6 }, (_, index) => meta('02-0' + (index + 1), 'CAP' + (index + 1)));
 const partialGroup = meta('03-01', 'PART1');
 partialGroup.images.push({ id: 'PART2', width: 300, height: 300 });
-const groups = [meta('01-01', 'S001'), workGroup, meta('01-03', 'S021'), meta('01-04', 'S031'), practice, ...capPool, partialGroup];
+const retired = { ...meta('00-01', 'OLD01'), package: 'retired', retired: true };
+const groups = [meta('01-01', 'S001'), workGroup, meta('01-03', 'S021'), meta('01-04', 'S031'), practice, ...capPool, partialGroup, retired];
 const catalog = { groups, quick: { id: 'beta', frames: {}, tasks: [{ id: 'q1', scene: 'X', kind: 'cover', box: [1, 1, 10, 10] }] } };
 const course = { id: 'course', lessons: [{ id: 'T01', title: 'Поле', expected: [contour] }] };
 const password = 'test-portal-passphrase';
@@ -62,6 +63,11 @@ test('training, exclusive groups, drafts and review through the authenticated AP
       const result = await call('training', { token, method: 'POST', body: { annotations: { T01: entry('T01') } } });
       assert.equal(result.trained, 1);
     }
+    assert(!(await call('groups', { token: worker })).some(group => group.id === retired.id));
+    await call(`groups/${retired.id}/claim`, { token: worker, method: 'POST', status: 404 });
+    await call('groups/import', { token: worker, method: 'POST', status: 400,
+      body: annotationBundle(retired, [entry('OLD01')]) });
+    assert.equal(store.group(retired.id).status, 'available');
     const one = await call('groups/01-01/claim', { token: worker, method: 'POST' });
     const firstClock = { run: '5b97c49a-2f5f-43fe-a784-427f38ac9c94', frames: [{ id: 'S001', ms: 2100 }] };
     assert.equal(one.sceneTime, undefined);

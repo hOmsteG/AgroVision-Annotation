@@ -144,7 +144,8 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     catalog.groups.push(...JSON.parse(fs.readFileSync(practiceFile, 'utf8')));
   }
   const course = suppliedCourse ?? JSON.parse(fs.readFileSync(path.join(runtime, 'course.json'), 'utf8'));
-  const groupMeta = new Map(catalog.groups.map(item => [item.id, item]));
+  const activeGroups = catalog.groups.filter(item => !item.retired);
+  const groupMeta = new Map(activeGroups.map(item => [item.id, item]));
   const quickByScene = new Map(Object.entries(catalog.quick.frames));
   const store = openStore(database, catalog);
   const payouts = createPayouts(store, runtime, payoutKey);
@@ -313,12 +314,12 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
           ? " WHERE g.status != 'available' ORDER BY g.status != 'submitted',g.updated DESC"
           : " WHERE g.status IN ('submitted','accepted') ORDER BY g.status != 'submitted',g.updated DESC")).all()
           : db.prepare(base + " WHERE g.status='available' OR (g.owner=? AND g.status IN ('working','submitted','returned')) ORDER BY g.status='available',g.id").all(user.id);
-        return json(response, rows.map(row => getListItem(row, user)));
+        return json(response, rows.filter(row => groupMeta.has(row.id)).map(row => getListItem(row, user)));
       }
       if (id === 'import' && method === 'POST' && user.role === 'annotator' && user.trained) {
         const file = await body(request, 12 * 1024 * 1024);
         const target = url.searchParams.get('group');
-        const { group, annotations } = prepareImport(catalog.groups, file);
+        const { group, annotations } = prepareImport(activeGroups, file);
         if (target && target !== group.id) throw new Problem(400, 'Этот файл относится к другой группе.');
         const current = store.group(group.id);
         if (current.owner === user.id && ['working', 'returned'].includes(current.status)) {
