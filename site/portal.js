@@ -222,7 +222,7 @@ function showGroups(groups) {
         apply: name => send('/api/groups/' + group.id + '/release', 'POST', { name })
       })));
     }
-    const message = [group.range, `${group.size} снимков`, group.owner].filter(Boolean).join(' · ');
+    const message = [group.range, `${group.size} снимков`, group.sensors?.join(' / '), group.owner].filter(Boolean).join(' · ');
     const row = tile(group.name, message, actions);
     if (group.note) row.firstElementChild.append(node('p', group.note, 'muted'));
     rows.append(row);

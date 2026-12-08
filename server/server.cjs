@@ -163,8 +163,13 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     .map(item => [item.id, item]));
   function getListItem(row, user) {
     const { name, images } = getMeta(row.id);
+    const sensors = [...new Set(images.flatMap(image => {
+      if (image.series?.startsWith('Sentinel-2') || image.series?.startsWith('Copernicus Sentinel-2')) return ['Sentinel-2'];
+      if (image.series?.startsWith('WorldView')) return ['WorldView'];
+      return [];
+    }))];
     return { id: row.id, name, status: row.status, updated: row.updated, size: images.length, practice: Boolean(row.practice),
-      range: `${images[0].id}–${images.at(-1).id}`, owner: row.owner_name, note: row.note,
+      range: `${images[0].id}–${images.at(-1).id}`, sensors, owner: row.owner_name, note: row.note,
       canEditFeedback: canEditFeedback(user, row) };
   }
 
