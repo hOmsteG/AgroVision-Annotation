@@ -316,7 +316,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
         if (user.role === 'annotator' && !user.trained) return json(response, []);
         const base = 'SELECT g.*,u.name AS owner_name FROM groups g LEFT JOIN users u ON u.id=g.owner';
         const rows = canReview(user) ? db.prepare(base + (user.role === 'admin'
-          ? " WHERE g.status != 'available' ORDER BY g.status != 'submitted',g.updated DESC"
+          ? " ORDER BY g.status != 'submitted',g.status = 'available',g.updated DESC,g.id"
           : " WHERE g.status IN ('submitted','accepted') ORDER BY g.status != 'submitted',g.updated DESC")).all()
           : db.prepare(base + " WHERE g.status='available' OR (g.owner=? AND g.status IN ('working','submitted','returned')) ORDER BY g.status='available',g.id").all(user.id);
         return json(response, rows.filter(row => groupMeta.has(row.id)).map(row => getListItem(row, user)));

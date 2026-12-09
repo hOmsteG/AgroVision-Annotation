@@ -3,6 +3,14 @@
 const $ = id => document.getElementById(id);
 const roleNames = { admin: 'Администратор', reviewer: 'Проверяющий', annotator: 'Разметчик' };
 const stateNames = { available: 'Доступна', working: 'В работе', submitted: 'На проверке', returned: 'На доработку', accepted: 'Принята' };
+const adminGroupFilters = {
+  all: ['Все', 'Групп пока нет.'],
+  submitted: ['На проверке', 'Групп на проверке пока нет.'],
+  accepted: ['Принятые', 'Принятых групп пока нет.'],
+  returned: ['На доработке', 'Групп на доработке пока нет.'],
+  working: ['В работе', 'Групп в работе пока нет.'],
+  available: ['Свободные', 'Свободных групп пока нет.']
+};
 const apiBase = window.AGRO_API;
 const sessionKey = 'agrovision-annotation/session/' + apiBase;
 const formatSeeds = new Intl.NumberFormat('ru-RU');
@@ -173,12 +181,13 @@ function tile(title, description, actions) {
 
 function showGroups(groups) {
   const annotate = user.role === 'annotator';
+  const admin = user.role === 'admin';
   const work = annotate && tab === 'work';
   const active = annotate ? groups.filter(item => item.status !== 'available') : [];
   const atLimit = active.length >= activeGroupLimit;
-  const title = work ? 'В работе' : annotate ? 'Группы снимков' : 'Очередь проверки';
+  const title = work ? 'В работе' : annotate || admin ? 'Группы снимков' : 'Очередь проверки';
   const description = annotate ? `Занято ${active.length} из ${activeGroupLimit} мест. Группы на проверке учитываются.` :
-    'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.';
+    admin ? '' : 'Открой работу, проверь снимки и реши, принять группу или вернуть на доработку.';
   pane(title, description);
   if (annotate && !user.trained) {
     $('main').append(tile('Сначала пройди обучение', 'После итогового задания откроется очередь групп.', [button('К обучению', () => go('training'), true)]));
@@ -189,7 +198,7 @@ function showGroups(groups) {
       [button('Перейти в «В работе»', () => go('work'))]));
   }
   const rows = node('div', '', 'table');
-  const acceptedRows = [];
+  const groupRows = [];
   const listed = annotate ? (work ? active :
     groups.filter(item => item.status === 'available').sort((first, second) => Number(second.practice) - Number(first.practice))) : groups;
   for (const group of listed) {
@@ -202,7 +211,7 @@ function showGroups(groups) {
     if (group.status === 'accepted' && !group.practice) {
       actions.push(button('Выгрузить JSON', async () => download(await send('/api/exports/' + group.id, 'GET', undefined, true), 'agrovision_review_' + group.id + '.json')));
     } else if (group.status !== 'accepted' && (group.status !== 'submitted' || !annotate)) {
-      if (group.status === 'available') {
+      if (group.status === 'available' && annotate) {
         const claim = button('Взять группу', async () => {
           if (!confirm(`Взять «${group.name}»?`)) return;
           await send('/api/groups/' + group.id + '/claim', 'POST');
@@ -227,31 +236,46 @@ function showGroups(groups) {
     if (group.annotationFocus) row.firstElementChild.append(node('p', group.annotationFocus, 'muted'));
     if (group.note) row.firstElementChild.append(node('p', group.note, 'muted'));
     rows.append(row);
-    if (group.status === 'accepted') acceptedRows.push(row);
+    groupRows.push({ row, status: group.status });
   }
-  if (!rows.children.length) {
+  if (!rows.children.length && !admin) {
     if (work) rows.append(tile('Нет групп в работе', 'Выбери свободную группу во вкладке «Группы».', [button('К группам', () => go('groups'))]));
     else rows.append(node('p', annotate ? 'Свободных групп пока нет.' : 'Пока нет групп для проверки.', 'muted'));
   }
-  if (user.role === 'admin') {
-    const key = `agrovision-hide-accepted-${user.id}`;
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    try { toggle.checked = localStorage.getItem(key) === '1'; } catch (_) {}
-    const filter = node('label', '', 'group-filter');
-    filter.append(toggle, node('span', 'Скрыть принятые'));
-    const empty = node('p', 'Все принятые группы скрыты.', 'muted');
+  if (admin) {
+    const key = `agrovision-admin-group-status-${user.id}`;
+    const filters = node('div', '', 'group-filters');
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Статус группы');
+    rows.id = 'adminGroupRows';
+    const empty = node('p', '', 'muted groups-empty');
     empty.setAttribute('role', 'status');
-    const filterRows = () => {
-      for (const row of acceptedRows) row.hidden = toggle.checked;
-      empty.hidden = !toggle.checked || !acceptedRows.length || acceptedRows.length !== listed.length;
+    const counters = { all: groupRows.length };
+    for (const { status } of groupRows) counters[status] = (counters[status] || 0) + 1;
+    const apply = filter => {
+      for (const choice of filters.children) {
+        choice.setAttribute('aria-pressed', String(choice.dataset.status === filter));
+      }
+      for (const { row, status } of groupRows) row.hidden = filter !== 'all' && status !== filter;
+      rows.hidden = !counters[filter];
+      empty.textContent = adminGroupFilters[filter][1];
+      empty.hidden = Boolean(counters[filter]);
+      try { localStorage.setItem(key, filter); } catch (_) {}
     };
-    toggle.onchange = () => {
-      try { localStorage.setItem(key, toggle.checked ? '1' : '0'); } catch (_) {}
-      filterRows();
-    };
-    filterRows();
-    $('main').append(filter, rows, empty);
+    for (const [filter, [label]] of Object.entries(adminGroupFilters)) {
+      const choice = button(label, () => apply(filter));
+      choice.dataset.status = filter;
+      choice.setAttribute('aria-controls', rows.id);
+      choice.append(node('span', String(counters[filter] || 0), 'group-filter-count'));
+      filters.append(choice);
+    }
+    let selected = 'all';
+    try {
+      const saved = localStorage.getItem(key);
+      if (Object.hasOwn(adminGroupFilters, saved)) selected = saved;
+    } catch (_) {}
+    apply(selected);
+    $('main').append(filters, rows, empty);
   } else $('main').append(rows);
 }
 

@@ -53,8 +53,11 @@ form {display:grid;gap:.85rem}
 .tool-bar h1 {font-size:1.1rem;margin:0 auto 0 0}
 .tool-bar textarea {margin-left:auto;width:min(26rem,100%);height:2.6rem}
 .table {display:grid;gap:.45rem;margin:1rem 0}
-.group-filter {display:flex;align-items:center;gap:.45rem;width:fit-content;margin-top:.9rem;cursor:pointer}
-.group-filter input {width:auto;margin:0;accent-color:var(--mint)}
+.group-filters {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.9rem;padding-bottom:.75rem;border-bottom:1px solid var(--edge)}
+.group-filters button {display:inline-flex;align-items:center;gap:.45rem;padding:.42rem .68rem;font-size:.9rem}
+.group-filters button[aria-pressed="true"] {border-color:#79b294;background:#2c4237}
+.group-filter-count {min-width:1.45rem;padding:.04rem .35rem;border-radius:1rem;background:#121a17;color:var(--mint);font-size:.76rem;text-align:center;font-variant-numeric:tabular-nums}
+.groups-empty {margin-top:1rem}
 .tile {display:flex;align-items:center;gap:1rem;justify-content:space-between;padding:.7rem 1rem;background:var(--panel);border:1px solid var(--edge);border-radius:.55rem;min-height:3.35rem}
 .tile p,.tile h2 {margin:0}
 .tile .actions {display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;justify-content:flex-end}
@@ -151,4 +154,11 @@ output {font-family:monospace;overflow-wrap:anywhere;background:#101813;border-r
 .tag.payout-processing {color:#f1d39c}
 .tag.payout-rejected {color:#ffc1b9}
 @media(max-width:760px) {.payout-columns {grid-template-columns:1fr}}
+@media(max-width:540px) {
+  .top {gap:.5rem;padding-inline:.75rem}
+  .profile {min-width:0;gap:.4rem}
+  .profile>div {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #adminGroupRows .tile {display:grid;overflow-wrap:anywhere}
+  #adminGroupRows .actions {justify-content:flex-start}
+}
 @media(max-width:650px) {.entry {grid-template-columns:1fr;margin:1rem}.entry-brand {display:none}.tile {align-items:flex-start;gap:.55rem}.profile small {display:none}}
