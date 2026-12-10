@@ -836,8 +836,11 @@ function start(catalog, role, training = null, web = null) {
       $("reviewDuration").hidden = false;
     }
     $("imageDetails").textContent = item?.series ? size.join(" × ") + " пикс. · " + item.series : "";
-    $("annotationFocus").textContent = item?.annotationFocus || "";
-    $("annotationFocus").hidden = !item?.annotationFocus;
+    const focus = $("annotationFocus");
+    if (focus) {
+      focus.textContent = item?.annotationFocus || "";
+      focus.hidden = !item?.annotationFocus;
+    }
     $("reviewNote").value = noteDrafts.get(item?.id) ?? active().qa_review?.note ?? active().feedback_note ?? "";
     refreshList(); draw();
     if (!item) return;
@@ -2056,7 +2059,7 @@ function start(catalog, role, training = null, web = null) {
       openImage();
     },
   });
-  locateImage();
+  locateImage(training?.resumeScene());
 }
 
 if (typeof document === "undefined") {

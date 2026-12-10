@@ -4,6 +4,14 @@ body.academy { padding: 14px 18px 20px; --training-map-size: min(100%, var(--tra
 .academy-header-actions { justify-content: flex-end; }
 .academy-progress { display: flex; align-items: center; gap: 9px; color: #b7c4d5; font-size: 12px; }
 .academy-progress progress { width: 78px; height: 9px; accent-color: #81d2b7; }
+.academy-route { margin-bottom: 12px; }
+.academy-route ol { display: flex; gap: 6px; margin: 0; padding: 2px 2px 5px; list-style: none; overflow-x: auto; }
+.academy-route li { display: flex; flex: 1 0 132px; }
+.academy-route button { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; text-align: left; font-size: 12px; color: #d2dce6; background: #202831; border-color: #3d4b59; }
+.lesson-mark { display: grid; place-items: center; flex: 0 0 21px; height: 21px; border-radius: 50%; background: #364455; color: #ecf1f6; font-weight: 650; }
+.academy-route .passed .lesson-mark { background: #285446; color: #b8f1d8; }
+.academy-route [aria-current="step"] { background: #25423d; color: #edfff7; border-color: #81c7af; }
+.academy-route [aria-current="step"]:not(.passed) .lesson-mark { background: #8fd8bd; color: #102c25; }
 .academy-lesson { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(330px, .7fr); gap: 12px 22px; margin-bottom: 12px; border-color: #395954; background: #1b2b2d; }
 .academy-eyebrow { font-size: 12px; color: #a8deca; font-weight: 650; }
 .academy-lesson h2 { font-size: 20px; }
@@ -27,6 +35,7 @@ body.academy { padding: 14px 18px 20px; --training-map-size: min(100%, var(--tra
 .academy #sceneSummary { grid-column: auto; }
 .academy #classAreas { grid-template-columns: 1fr; }
 .academy main section .row button { padding-inline: 8px; font-size: 13px; }
+.academy main section > .row:first-of-type + .row { font-size: 13px; }
 .academy #modes { display: contents; }
 .academy .viewport { max-height: calc(var(--training-frame-height, 450px) + 2px); }
 .academy #map { width: var(--training-map-size); margin-inline: auto; }

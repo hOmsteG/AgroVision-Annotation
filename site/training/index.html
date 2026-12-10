@@ -66,17 +66,21 @@
     <button id="openGuide" type="button">Справочник кнопок</button>
   </div>
 </header>
+<nav class="academy-route" aria-label="Уроки курса">
+  <ol id="lessonRoute"></ol>
+</nav>
 <section class="academy-lesson" aria-labelledby="lessonTitle">
   <div>
     <div class="academy-eyebrow" id="lessonNumber"></div>
     <h2 id="lessonTitle"></h2>
     <p id="lessonTask"></p>
-    <details id="lessonSteps"><summary>Как выполнить</summary><ol id="lessonInstructions"></ol></details>
+    <details id="lessonSteps"><summary>Пошаговая инструкция</summary><ol id="lessonInstructions"></ol></details>
   </div>
   <div class="academy-verify">
     <div class="row">
       <button id="checkLesson" class="primary" type="button">Проверить задание</button>
-      <button id="nextLesson" type="button" hidden>Следующее →</button>
+      <button id="nextLesson" class="primary" type="button" hidden>Следующий урок →</button>
+      <button id="finishCourse" class="primary" type="button" hidden>Завершить обучение</button>
       <button id="restartLesson" type="button" class="subtle">Начать заново</button>
     </div>
     <div id="lessonResult" role="status" aria-live="polite"></div>
@@ -93,11 +97,13 @@
       <button id="showUnmarked" aria-pressed="false">Подсветить неразмеченное</button>
     </aside>
     <section aria-label="Спутниковый снимок">
-      <div class="row">
+      <div class="row" hidden>
         <label for="group">Группа</label><select id="group"></select>
         <button id="prev" title="Предыдущий снимок">←</button>
         <label for="image">Снимок</label><select id="image"></select>
         <button id="next" title="Следующий снимок">→</button>
+      </div>
+      <div class="row">
         <label for="zoom">Масштаб</label><select id="zoom"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>
       </div>
       <div class="row" style="margin-top: 10px" aria-label="Действие на снимке">
@@ -181,8 +187,8 @@
       <p id="feedback" class="hint" hidden></p>
       <label id="reviewMarksLayer" class="check" hidden><input id="showReviewMarks" type="checkbox" checked> Показывать пометки проверяющего</label>
       <div class="stack separator">
-        <label class="check annotation-only"><input id="empty" type="checkbox"> На снимке видимых полей нет</label>
-        <button id="reviewed" class="primary annotation-only">Разметка готова</button>
+        <label id="lessonEmpty" class="check annotation-only" hidden><input id="empty" type="checkbox"> На снимке видимых полей нет</label>
+        <div id="lessonReady" hidden><button id="reviewed" class="primary annotation-only">Разметка готова</button></div>
         <div id="reviewPanel" class="stack review-only" hidden>
           <p class="hint" id="reviewState"></p>
           <div class="row">

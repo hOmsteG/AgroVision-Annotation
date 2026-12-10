@@ -439,16 +439,13 @@ async function openEditor(id) {
 function showTraining() {
   window.agroTrainingPrefix = 'web-course/' + user.id + '/';
   window.agroCheckLesson = (id, entry) => send('/api/training/' + id, 'POST', { entry });
-  const frame = envelope('Обучение разметчиков', 'training/index.html', [
-    user.trained ? node('span', 'Курс зачтён', 'tag') : button('Зачесть курс', async () => {
-      const snapshot = frame.contentWindow.portalTrainingSnapshot?.();
-      if (!snapshot) throw new Error('Дождись открытия уроков.');
-      user = await send('/api/training', 'POST', snapshot);
-      showNav();
-      await go('groups');
-      notice('Обучение зачтено. Можно брать группу.');
-    }, true),
-  ]);
+  window.agroFinishCourse = user.trained ? undefined : async snapshot => {
+    user = await send('/api/training', 'POST', snapshot);
+    showNav();
+    await go('groups');
+    notice('Обучение зачтено. Можно брать группу.');
+  };
+  envelope('Обучение разметчиков', 'training/index.html');
 }
 
 async function showQuick(context) {

@@ -146,6 +146,7 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
   const course = suppliedCourse ?? JSON.parse(fs.readFileSync(path.join(runtime, 'course.json'), 'utf8'));
   const activeGroups = catalog.groups.filter(item => !item.retired);
   const groupMeta = new Map(activeGroups.map(item => [item.id, item]));
+  const activeGroupIds = JSON.stringify([...groupMeta.keys()]);
   const quickByScene = new Map(Object.entries(catalog.quick.frames));
   const store = openStore(database, catalog);
   const payouts = createPayouts(store, runtime, payoutKey);
@@ -298,10 +299,12 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     if (section === 'notifications') {
       if (method === 'GET') {
-        const items = db.prepare('SELECT id,kind,group_id,created,seen FROM notifications WHERE receiver=? ORDER BY id DESC LIMIT 60').all(user.id)
+        const visible = 'receiver=? AND group_id IN (SELECT value FROM json_each(?))';
+        const items = db.prepare(`SELECT id,kind,group_id,created,seen FROM notifications WHERE ${visible} ORDER BY id DESC LIMIT 60`)
+          .all(user.id, activeGroupIds)
           .map(item => ({ ...item, group: getMeta(item.group_id).name }));
         if (url.searchParams.get('summary') !== '1') return json(response, items);
-        const { unread } = db.prepare('SELECT count(*) AS unread FROM notifications WHERE receiver=? AND seen=0').get(user.id);
+        const { unread } = db.prepare(`SELECT count(*) AS unread FROM notifications WHERE ${visible} AND seen=0`).get(user.id, activeGroupIds);
         return json(response, { items, unread, balance: user.balance });
       }
       if (method === 'POST') {
