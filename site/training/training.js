@@ -130,7 +130,7 @@ window.annotationTraining = (() => {
     const viewport = $("map").parentElement;
     const fitImage = () => {
       const top = viewport.getBoundingClientRect().top + window.scrollY;
-      const available = Math.max(260, Math.min(900, Math.floor(window.innerHeight - top - 46)));
+      const available = Math.max(205, Math.min(900, Math.floor(window.innerHeight - top - 36)));
       document.body.style.setProperty("--training-frame-height", available + "px");
     };
     const observer = new ResizeObserver(fitImage);
