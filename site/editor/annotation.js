@@ -199,6 +199,68 @@ function simplifyContour(contour, size, neighbors, tolerance) {
   return contour;
 }
 
+const vertexCount = contour => (contour.holes || []).reduce((total, ring) => total + ring.length, contour.points.length);
+
+function simplifyAlongNeighbors(points, tolerance, clear) {
+  const keep = points.map((_, index) => index);
+  for (const direction of [1, -1]) {
+    for (let index = direction > 0 ? 0 : keep.length - 1;
+      index >= 0 && index < keep.length && keep.length > 3; ) {
+      const first = keep[(index + keep.length - 1) % keep.length];
+      const last = keep[(index + 1) % keep.length];
+      const a = points[first], b = points[last];
+      let near = true;
+      for (let j = (first + 1) % points.length; j !== last; j = (j + 1) % points.length) {
+        if (distance(points[j], projectToSegment(points[j], a, b)) > tolerance) {
+          near = false;
+          break;
+        }
+      }
+      if (near && clear(a, b)) {
+        keep.splice(index, 1);
+        if (direction < 0 || index === keep.length) index--;
+      } else index += direction;
+    }
+  }
+  return keep.map(index => points[index]);
+}
+
+function simplifyEditedContour(contour, size, neighbors) {
+  // Measure simplification in source pixels so it behaves the same at every zoom.
+  const padding = (contour.stroke_width || 0) / 2;
+  const clear = (a, b) => geometry.clearSegment(a, b, neighbors, padding);
+  const valid = candidate => validContour(candidate, size)
+    && !neighbors.some(other => geometry.interiorsOverlap(candidate, other));
+  if (contour.stroke_width) {
+    const candidate = { ...contour, points: simplify(contour.points, Math.max(1.15, padding * 0.3), clear) };
+    return candidate.points.length < contour.points.length && valid(candidate) ? candidate : contour;
+  }
+  let result = contour;
+  for (const [ringIndex, ring] of [contour.points, ...(contour.holes || [])].entries()) {
+    if (ring.length <= 3) continue;
+    const originalArea = geometry.ringArea(ring);
+    const candidates = [1.15, 0.75, 0.4].flatMap(tolerance => [
+      simplify([...ring, ring[0]], tolerance, clear).slice(0, -1),
+      simplifyAlongNeighbors(ring, tolerance, clear),
+    ]).filter(points => points.length >= 3 && points.length < ring.length)
+      .sort((a, b) => a.length - b.length);
+    for (const points of candidates) {
+      if (Math.abs(geometry.ringArea(points) - originalArea) > Math.max(1, originalArea * 0.03)) continue;
+      const candidate = ringIndex === 0 ? { ...result, points } :
+        { ...result, holes: result.holes.map((other, index) => index === ringIndex - 1 ? points : other) };
+      if (valid(candidate)) {
+        result = candidate;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function contoursInHole(polygons, owner, ring) {
+  return polygons.flatMap((contour, at) => at !== owner && geometry.insideHole(contour, ring) ? [at] : []);
+}
+
 function finishPencilStroke(points, radius, size = LEGACY_SIZE, allowed = () => true) {
   const closes = points.length >= 4 && distance(points[0], points.at(-1)) <= radius;
   const clean = closes ? points.slice(0, -1) : points;
@@ -317,6 +379,10 @@ function start(catalog, role, training = null, web = null) {
     if (stack.length > UNDO_LIMIT) stack.shift();
   }
 
+  function rememberEdit(contour = structuredClone(edit.contour)) {
+    remember(edit.history, { contour, removed: edit.removed });
+  }
+
   function changed(entry) {
     entry.reviewed = false;
     if (!reviewing && entry.qa_review?.status === "changes_requested") entry.feedback_note = entry.qa_review.note;
@@ -362,8 +428,13 @@ function start(catalog, role, training = null, web = null) {
   }
 
   function removeContour(at) {
-    if (!canDeleteContours || !active().polygons[at] || drag) return;
-    if (edit?.index !== at && !canNavigate()) return;
+    const contour = active().polygons[at];
+    if (!canDeleteContours || !contour || drag) return;
+    if (edit?.index !== at) {
+      if (!canNavigate()) return;
+      at = active().polygons.indexOf(contour);
+      if (at < 0) return;
+    }
     if (confirm("Удалить контур " + (at + 1) + "?")) removeContours(new Set([at]));
   }
 
@@ -740,7 +811,8 @@ function start(catalog, role, training = null, web = null) {
     $("editDraft").textContent = editingDraft ? "Продолжить карандашом" : "Править линию";
     $("removeVertex").disabled = !edit?.vertex || editRing(edit.vertex.ring).length <= (edit.contour.stroke_width ? 2 : 3);
     $("removeHole").hidden = !edit?.vertex?.ring;
-    $("simplifyEdit").hidden = !edit || edit.contour.points.length < 24;
+    $("simplifyEdit").hidden = !edit || vertexCount(edit.contour) < 8;
+    [...$("objects").children].forEach((row, at) => { row.hidden = edit?.removed.has(at) ?? false; });
     $("modeSelect").setAttribute("aria-pressed", String(mode === "select"));
     $("modeDraw").setAttribute("aria-pressed", String(mode === "draw"));
     $("modeEdit").setAttribute("aria-pressed", String(mode === "edit"));
@@ -780,7 +852,7 @@ function start(catalog, role, training = null, web = null) {
     if (original) return;
     if (showUnmarked && sceneCoverage) paintAreas(context, sceneCoverage.unmarked, "#ff39b587");
     active().polygons.forEach((item, at) => {
-      if (at === selected) return;
+      if (at === selected || edit?.removed.has(at)) return;
       const queued = deletionSelection.has(at);
       const highlighted = activeCategory === item.label;
       const color = queued ? "#ff8277" : highlighted ? "#ffdb70" : LABELS[item.label][1];
@@ -880,13 +952,13 @@ function start(catalog, role, training = null, web = null) {
     refreshGroups(); openImage();
   }
 
-  function firstConflict(item, polygons, ignored = -1) {
-    return polygons.findIndex((other, at) => at !== ignored && geometry.interiorsOverlap(item, other));
+  function firstConflict(item, polygons, ignored = -1, removed = null) {
+    return polygons.findIndex((other, at) => at !== ignored && !removed?.has(at) && geometry.interiorsOverlap(item, other));
   }
 
   function neighboringContours(ignored = -1) {
     const contours = active().polygons;
-    return ignored < 0 ? contours : contours.filter((_, index) => index !== ignored);
+    return contours.filter((_, index) => index !== ignored && !edit?.removed.has(index));
   }
 
   function checkScene(entry) {
@@ -902,13 +974,13 @@ function start(catalog, role, training = null, web = null) {
     return true;
   }
 
-  function canSaveContour(item, entry, ignored = -1) {
+  function canSaveContour(item, entry, ignored = -1, removed = null) {
     if (!validContour(item, size)) {
       message(holeFor >= 0 ? "Просвет должен лежать внутри выбранного контура и не касаться краёв или других просветов."
         : "Контур не сохранился. Проверь вершины и пересечения.", true);
       return false;
     }
-    const collision = firstConflict(item, entry.polygons, ignored);
+    const collision = firstConflict(item, entry.polygons, ignored, removed);
     if (collision === -1) return true;
     message("Контур перекрывает участок № " + (collision + 1) + ". Общий край разрешён.", true);
     return false;
@@ -989,7 +1061,7 @@ function start(catalog, role, training = null, web = null) {
     if (entry.model_draft && contour.label === "field" && contour.points.length >= 24) {
       contour = simplifyContour(contour, size, neighboringContours(at), 0.9);
     }
-    edit = { index: at, contour, vertex: null, history: [], redo: [] };
+    edit = { index: at, contour, vertex: null, history: [], redo: [], removed: new Set() };
     $("kind").value = contour.label;
     $("clipped").checked = contour.clipped;
     if (contour.stroke_width) $("width").value = String(contour.stroke_width);
@@ -997,7 +1069,11 @@ function start(catalog, role, training = null, web = null) {
 
   function pick(at, opening = false) {
     if (!imageLoaded || drawing.length || drag || holeFor >= 0) return false;
-    if (edit && edit.index !== at && !saveEdit()) return false;
+    if (edit && edit.index !== at) {
+      const target = active().polygons[at];
+      if (!saveEdit()) return false;
+      at = target ? active().polygons.indexOf(target) : -1;
+    }
     selected = at;
     if (opening && at >= 0 && !edit) beginEdit(at);
     highlightList(true);
@@ -1010,10 +1086,11 @@ function start(catalog, role, training = null, web = null) {
     if (!edit || drag) return false;
     const entry = active();
     const old = entry.polygons[edit.index];
-    if (JSON.stringify(old) !== JSON.stringify(edit.contour)) {
-      if (!canSaveContour(edit.contour, entry, edit.index)) return false;
-      const polygons = entry.polygons.slice();
-      polygons[edit.index] = edit.contour;
+    if (edit.removed.size || JSON.stringify(old) !== JSON.stringify(edit.contour)) {
+      if (!canSaveContour(edit.contour, entry, edit.index, edit.removed)) return false;
+      const polygons = entry.polygons.map((item, at) => at === edit.index ? edit.contour : item)
+        .filter((_, at) => !edit.removed.has(at));
+      selected = polygons.indexOf(edit.contour);
       changed({ ...entry, polygons });
     }
     edit = null;
@@ -1032,11 +1109,11 @@ function start(catalog, role, training = null, web = null) {
     const candidate = structuredClone(edit.contour);
     const ring = edit.vertex.ring ? candidate.holes[edit.vertex.ring - 1] : candidate.points;
     ring.splice(edit.vertex.index, 1);
-    if (!validContour(candidate, size) || firstConflict(candidate, active().polygons, edit.index) !== -1) {
+    if (!validContour(candidate, size) || firstConflict(candidate, active().polygons, edit.index, edit.removed) !== -1) {
       message("Вершина оставлена: без неё контур пересекается или перекрывает соседний участок.", true);
       return;
     }
-    remember(edit.history, structuredClone(edit.contour));
+    rememberEdit();
     edit.contour = candidate;
     edit.vertex = null;
     message("Вершина удалена.");
@@ -1090,8 +1167,8 @@ function start(catalog, role, training = null, web = null) {
     }
     const fromEdit = redo ? edit?.redo : edit?.history;
     if (fromEdit?.length) {
-      remember(redo ? edit.history : edit.redo, structuredClone(edit.contour), false);
-      edit.contour = fromEdit.pop();
+      remember(redo ? edit.history : edit.redo, { contour: structuredClone(edit.contour), removed: edit.removed }, false);
+      Object.assign(edit, fromEdit.pop());
       edit.vertex = null;
       $("kind").value = edit.contour.label;
       $("clipped").checked = edit.contour.clipped;
@@ -1130,6 +1207,7 @@ function start(catalog, role, training = null, web = null) {
     let edge = -1, inside = -1;
     let nearest = 6 * size[0] / canvas.getBoundingClientRect().width;
     polygons.forEach((item, index) => {
+      if (edit?.removed.has(index)) return;
       if (geometry.contains(item, point)) inside = index;
       for (const [a, b] of [item.points, ...(item.holes || [])].flatMap(ring => geometry.edges(ring, !item.stroke_width))) {
         const offset = geometry.edgeDistance(point, a, b);
@@ -1150,7 +1228,8 @@ function start(catalog, role, training = null, web = null) {
     };
     const select = next => {
       setMode(next);
-      return mode === next && pick(at, next === "edit");
+      const current = active().polygons.indexOf(contour);
+      return mode === next && current >= 0 && pick(current, next === "edit");
     };
     const actions = [
       { label: "Выбрать контур", run: action(() => select("select")) },
@@ -1160,7 +1239,7 @@ function start(catalog, role, training = null, web = null) {
       if (select("select")) $("addHole").click();
     }) });
     actions.push({ label: "Удалить контур", danger: true, run: action(() => {
-      if (!edit || saveEdit()) removeContour(at);
+      if (!edit || saveEdit()) removeContour(active().polygons.indexOf(contour));
     }) });
     return { title: LABELS[contour.label][0] + " · № " + (at + 1), actions };
   }
@@ -1429,7 +1508,7 @@ function start(catalog, role, training = null, web = null) {
       return;
     }
     if (edit) {
-      if (JSON.stringify(edit.contour) !== JSON.stringify(previous)) remember(edit.history, previous);
+      if (JSON.stringify(edit.contour) !== JSON.stringify(previous)) rememberEdit(previous);
       draw();
       return;
     }
@@ -1659,7 +1738,7 @@ function start(catalog, role, training = null, web = null) {
   $("kind").onchange = () => {
     regionRequest = null;
     if (edit && edit.contour.label !== $("kind").value) {
-      remember(edit.history, structuredClone(edit.contour));
+      rememberEdit();
       edit.contour.label = $("kind").value;
     } else if (!edit && mode === "draw" && !copyingHole && usesDefaultMarker($("kind").value)) {
       $("tool").value = "marker";
@@ -1770,12 +1849,12 @@ function start(catalog, role, training = null, web = null) {
   };
   $("width").onchange = () => {
     if (!edit?.beforeWidth) return;
-    if (edit.beforeWidth.stroke_width !== edit.contour.stroke_width) remember(edit.history, edit.beforeWidth);
+    if (edit.beforeWidth.stroke_width !== edit.contour.stroke_width) rememberEdit(edit.beforeWidth);
     delete edit.beforeWidth;
   };
   $("clipped").onchange = () => {
     if (!edit || edit.contour.clipped === $("clipped").checked) return;
-    remember(edit.history, structuredClone(edit.contour));
+    rememberEdit();
     edit.contour.clipped = $("clipped").checked;
   };
   $("closePolygon").onclick = closePolygon;
@@ -1798,10 +1877,24 @@ function start(catalog, role, training = null, web = null) {
   $("removeVertex").onclick = removeVertex;
   $("removeHole").onclick = () => {
     if (!edit?.vertex?.ring || drag) return;
-    remember(edit.history, structuredClone(edit.contour));
-    edit.contour.holes.splice(edit.vertex.ring - 1, 1);
-    if (!edit.contour.holes.length) delete edit.contour.holes;
+    const index = edit.vertex.ring - 1;
+    const candidate = { ...edit.contour, holes: edit.contour.holes.filter((_, at) => at !== index) };
+    if (!candidate.holes.length) delete candidate.holes;
+    const entry = active();
+    let inside;
+    try {
+      inside = contoursInHole(entry.polygons, edit.index, edit.contour.holes[index]);
+    } catch (_) {
+      message("Не удалось проверить контуры внутри просвета. Просвет сохранён.", true);
+      return;
+    }
+    const removed = new Set([...edit.removed, ...inside]);
+    if (!canSaveContour(candidate, entry, edit.index, removed)) return;
+    rememberEdit();
+    edit.contour = candidate;
+    edit.removed = removed;
     edit.vertex = null;
+    message(inside.length ? "Просвет и вложенные контуры удалятся при сохранении." : "Просвет удалится при сохранении.");
     draw();
   };
   $("snapEdit").onclick = () => {
@@ -1817,11 +1910,11 @@ function start(catalog, role, training = null, web = null) {
         candidate = parts.length === 1 ? parts[0] : null;
       }
     } catch (_) { candidate = null; }
-    if (!candidate || !canSaveContour(candidate, active(), edit.index)) {
+    if (!candidate || !canSaveContour(candidate, active(), edit.index, edit.removed)) {
       message("Подгонка изменила бы форму или создала пересечение. Контур сохранён как был.", true);
       return;
     }
-    remember(edit.history, structuredClone(edit.contour));
+    rememberEdit();
     edit.contour = candidate;
     edit.vertex = null;
     message("Контур подогнан к соседним границам.");
@@ -1830,20 +1923,15 @@ function start(catalog, role, training = null, web = null) {
   $("simplifyEdit").onclick = () => {
     if (!edit || drag) return;
     const item = edit.contour;
-    const neighbors = neighboringContours(edit.index);
-    const padding = (item.stroke_width || 0) / 2;
-    const safeChord = (a, b) => geometry.clearSegment(a, b, neighbors, padding);
-    const tolerance = Math.max(0.65 * displayUnit(), padding * 0.3);
-    const points = item.stroke_width ? simplify(item.points, tolerance, safeChord)
-      : simplify([...item.points, item.points[0]], tolerance, safeChord).slice(0, -1);
-    if (points.length === item.points.length || !canSaveContour({ ...item, points }, active(), edit.index)) {
+    const candidate = simplifyEditedContour(item, size, neighboringContours(edit.index));
+    if (candidate === item) {
       message("Дополнительные вершины нужны, чтобы сохранить границу.");
       return;
     }
-    remember(edit.history, structuredClone(item));
-    edit.contour = { ...item, points };
+    rememberEdit();
+    edit.contour = candidate;
     edit.vertex = null;
-    message("Вершин осталось: " + points.length + ".");
+    message("Вершин было " + vertexCount(item) + ", осталось " + vertexCount(candidate) + ".");
     draw();
   };
   canvas.onkeydown = event => {
@@ -2059,11 +2147,12 @@ function start(catalog, role, training = null, web = null) {
       openImage();
     },
   });
-  locateImage(training?.resumeScene());
+  locateImage();
 }
 
 if (typeof document === "undefined") {
-  module.exports = { MIN_SUBMIT_COVERAGE, frameSize, validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft };
+  module.exports = { MIN_SUBMIT_COVERAGE, frameSize, validPolygon, validContour, readAnnotations, simplify, simplifyContour, finishPencilStroke, mergeModelDraft,
+    simplifyEditedContour, contoursInHole };
 } else {
   const web = window.agroWeb;
   if (web?.catalog || typeof ANNOTATION_CATALOG !== "undefined") {

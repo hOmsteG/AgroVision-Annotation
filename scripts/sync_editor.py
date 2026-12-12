@@ -109,8 +109,13 @@ def deletion_tools(src):
   }
 
   function removeContour(at) {
-    if (!canDeleteContours || !active().polygons[at] || drag) return;
-    if (edit?.index !== at && !canNavigate()) return;
+    const contour = active().polygons[at];
+    if (!canDeleteContours || !contour || drag) return;
+    if (edit?.index !== at) {
+      if (!canNavigate()) return;
+      at = active().polygons.indexOf(contour);
+      if (at < 0) return;
+    }
     if (confirm("Удалить контур " + (at + 1) + "?")) removeContours(new Set([at]));
   }
 
@@ -461,6 +466,25 @@ def sync(checkout, root):
     shutil.copytree(editor / 'vendor', target / 'vendor', dirs_exist_ok=True)
     src = (editor / 'annotation.js').read_text(encoding='utf-8')
     src = change(src, [
+        ('const LEGACY_SIZE = [300, 300];',
+         'const LEGACY_SIZE = [300, 300];\nconst MIN_SUBMIT_COVERAGE = 90;'),
+        ('''const qualifies = entry => entry.no_visible_fields ||
+  entry.polygons.some(item => isField(item) || item.label === "uncertain" || masksVisibility(item.label));''',
+         '''function qualifies(entry, size) {
+  if (entry.no_visible_fields ||
+      entry.polygons.some(item => isField(item) || item.label === "uncertain" || masksVisibility(item.label))) return true;
+  return entry.polygons.length > 0 && geometry.coverage(entry.polygons, size).percent >= MIN_SUBMIT_COVERAGE;
+}'''),
+        ('''if (image.reviewed && !qualifies(image)) throw new Error("В готовой разметке отсутствуют поля и отметки.");''',
+         '''if (image.reviewed && !qualifies(image, size)) throw new Error("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.");'''),
+        ('''    if (verdict === "accepted" && !qualifies(entry)) {
+      message("Разметка пока неполная. Верни снимок разметчику с замечанием.", true); return;''',
+         '''    if (verdict === "accepted" && !qualifies(entry, size)) {
+      message("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.", true); return;'''),
+        ('''    if (!qualifies(entry)) {
+      message("Добавь поле, спорную зону или отметь, что полей не видно.", true); return;''',
+         '''    if (!qualifies(entry, size)) {
+      message("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.", true); return;'''),
         ('trees: ["Лес", "#92ceb9"],', 'trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],\n'
          '  mountain: ["Гора / возвышенность", "#c7946a"],'),
         ('road: ["Дорога", "#c9b7ed"],', 'road: ["Дорога", "#c9b7ed"], railway: ["Железная дорога (рельсы)", "#c6cbd5"],'),
@@ -488,7 +512,7 @@ def sync(checkout, root):
     }
     result.set(image.id, image);'''),
         ('function start(catalog, role, training = null) {', 'function start(catalog, role, training = null, web = null) {'),
-        ('module.exports = { validPolygon, validContour,', 'module.exports = { frameSize, validPolygon, validContour,'),
+        ('module.exports = { validPolygon, validContour,', 'module.exports = { MIN_SUBMIT_COVERAGE, frameSize, validPolygon, validContour,'),
         ('''    $("coverageValue").textContent = sceneCoverage ? formatPercent.format(sceneCoverage.percent) + "%" : "—";
     $("coverageBar").value = sceneCoverage?.percent || 0;
     $("coverageGoal").textContent = entry.model_draft ? "Черновик модели · цель 95%"
@@ -543,11 +567,11 @@ def sync(checkout, root):
         candidate = parts.length === 1 ? parts[0] : null;
       }
     } catch (_) { candidate = null; }
-    if (!candidate || !canSaveContour(candidate, active(), edit.index)) {
+    if (!candidate || !canSaveContour(candidate, active(), edit.index, edit.removed)) {
       message("Подгонка изменила бы форму или создала пересечение. Контур сохранён как был.", true);
       return;
     }
-    remember(edit.history, structuredClone(edit.contour));
+    rememberEdit();
     edit.contour = candidate;
     edit.vertex = null;
     message("Контур подогнан к соседним границам.");
@@ -584,8 +608,8 @@ def sync(checkout, root):
          '    redoHistory.delete(entry.id);\n    const previous = history.get(entry.id) || [];'),
         ('  const history = new Map();', '  const history = new Map(), redoHistory = new Map();'),
         ('  const draftHistory = [];', '  const draftHistory = [], draftRedo = [];'),
-        ('edit = { index: at, contour, vertex: null, history: [] };',
-         'edit = { index: at, contour, vertex: null, history: [], redo: [] };'),
+        ('edit = { index: at, contour, vertex: null, history: [], removed: new Set() };',
+         'edit = { index: at, contour, vertex: null, history: [], redo: [], removed: new Set() };'),
         ('  function remember(stack, previous) {\n    stack.push(previous);', '''  function remember(stack, previous, newAction = true) {
     if (newAction && stack === draftHistory) draftRedo.length = 0;
     if (newAction && stack === edit?.history) edit.redo.length = 0;
@@ -605,7 +629,7 @@ def sync(checkout, root):
       return;
     }
     if (edit?.history.length) {
-      edit.contour = edit.history.pop();
+      Object.assign(edit, edit.history.pop());
       edit.vertex = null;
       $("kind").value = edit.contour.label;
       $("clipped").checked = edit.contour.clipped;
@@ -655,8 +679,8 @@ def sync(checkout, root):
     }
     const fromEdit = redo ? edit?.redo : edit?.history;
     if (fromEdit?.length) {
-      remember(redo ? edit.history : edit.redo, structuredClone(edit.contour), false);
-      edit.contour = fromEdit.pop();
+      remember(redo ? edit.history : edit.redo, { contour: structuredClone(edit.contour), removed: edit.removed }, false);
+      Object.assign(edit, fromEdit.pop());
       edit.vertex = null;
       $("kind").value = edit.contour.label;
       $("clipped").checked = edit.contour.clipped;
@@ -829,11 +853,11 @@ def sync(checkout, root):
          '    const markerAvailable = holeFor < 0 && isMarkerLabel($("kind").value);'),
         (' || Boolean(drag) || road || drawing.length > 0;', ' || Boolean(drag) || drawing.length > 0;'),
         ('''    if (edit && edit.contour.label !== $("kind").value) {
-      remember(edit.history, structuredClone(edit.contour));
+      rememberEdit();
       edit.contour.label = $("kind").value;
     }
     draw();''', '''    if (edit && edit.contour.label !== $("kind").value) {
-      remember(edit.history, structuredClone(edit.contour));
+      rememberEdit();
       edit.contour.label = $("kind").value;
     } else if (!edit && mode === "draw" && !copyingHole && usesDefaultMarker($("kind").value)) {
       $("tool").value = "marker";
@@ -898,6 +922,13 @@ def sync(checkout, root):
       $("reviewDuration").hidden = false;
     }
     $("imageDetails").textContent = item?.series'''),
+        ('''    $("imageDetails").textContent = item?.series ? size.join(" × ") + " пикс. · " + item.series : "";''',
+         '''    $("imageDetails").textContent = item?.series ? size.join(" × ") + " пикс. · " + item.series : "";
+    const focus = $("annotationFocus");
+    if (focus) {
+      focus.textContent = item?.annotationFocus || "";
+      focus.hidden = !item?.annotationFocus;
+    }'''),
         ('''    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
         (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
       if (event.target.isContentEditable || event.target.closest?.("textarea, input[type=text]")) return;
@@ -928,7 +959,8 @@ def sync(checkout, root):
     };
     const select = next => {
       setMode(next);
-      return mode === next && pick(at, next === "edit");
+      const current = active().polygons.indexOf(contour);
+      return mode === next && current >= 0 && pick(current, next === "edit");
     };
     const actions = [
       { label: "Выбрать контур", run: action(() => select("select")) },
@@ -938,7 +970,7 @@ def sync(checkout, root):
       if (select("select")) $("addHole").click();
     }) });
     actions.push({ label: "Удалить контур", danger: true, run: action(() => {
-      if (!edit || saveEdit()) removeContour(at);
+      if (!edit || saveEdit()) removeContour(active().polygons.indexOf(contour));
     }) });
     return { title: LABELS[contour.label][0] + " · № " + (at + 1), actions };
   }
@@ -1076,6 +1108,8 @@ def sync(checkout, root):
       </div>'''),
         ('<aside class="stack" aria-label="Управление разметкой">',
          '<aside class="stack" id="editorTools" aria-label="Управление разметкой">'),
+        ('      <p class="hint" id="imageDetails"></p>',
+         '      <p class="hint" id="imageDetails"></p>\n      <p class="hint" id="annotationFocus" hidden></p>'),
         ('''        <div class="row"><button id="import">Открыть JSON</button><button id="export">Скачать JSON</button></div>
         <button id="importModelDraft" class="annotation-only">Загрузить черновик модели</button>
         <input id="file" type="file" accept=".json,application/json" hidden>

@@ -290,6 +290,20 @@ const annotationGeometry = (() => {
     });
   }
 
+  function insideHole(contour, ring) {
+    const shape = { points: ring };
+    const outer = bounds(shape), inner = bounds(contour);
+    if ([0, 1].some(axis => inner[axis] < outer[axis] - EPSILON ||
+        inner[axis + 2] > outer[axis + 2] + EPSILON)) return false;
+    if (contour.stroke_width) {
+      const rim = edges(ring), radius = contour.stroke_width / 2;
+      return contour.points.every(point => locate(point, ring) >= 0) &&
+        edges(contour.points, false).every(([a, b]) =>
+          rim.every(([c, d]) => segmentDistance(a, b, c, d) >= radius - EPSILON));
+    }
+    return area(clip.difference(rings(contour), [ring])) <= EPSILON;
+  }
+
   function holeAt(contours, point) {
     const holes = contours.flatMap(item => item.holes || []).filter(ring => locate(point, ring) === 1);
     return holes.reduce((smallest, ring) => !smallest || ringArea(ring) < ringArea(smallest) ? ring : smallest, null);
@@ -306,6 +320,6 @@ const annotationGeometry = (() => {
 
   return { distance, edges, contains, edgeDistance, interiorsOverlap, project, segmentsTouch, validHoles,
     blockedAt, clearSegment, limitSegment, subtractOccupied, holeAt, coverage, polygonsFromMask,
-    enclosedRegion, ringArea };
+    enclosedRegion, ringArea, insideHole };
 })();
 if (typeof module !== "undefined") module.exports = annotationGeometry;
