@@ -5,7 +5,7 @@ const trainingGrade = (() => {
   const clip = typeof module === "undefined" ? polygonClipping : require("../site/editor/vendor/polygon-clipping.umd.min.js");
   const labels = {
     field: "Поле", uncultivated_field: "Необрабатываемое поле", cloud: "Облако",
-    trees: "Лес", water: "Вода или канал", road: "Дорога",
+    trees: "Лес", water: "Вода или канал", road: "Дорога / железная дорога",
   };
 
   const shape = contour => [contour.points, ...(contour.holes || [])];

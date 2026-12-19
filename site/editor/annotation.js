@@ -9,8 +9,8 @@ const LABELS = {
   field: ["Поле", "#f3d39a"], uncertain: ["Неясно", "#efb58a"],
   uncultivated_field: ["Необрабатываемое поле", "#e2b9e7"], cloud: ["Облако", "#eef2fa"],
   cloud_shadow: ["Тень облака", "#b1a2df"], trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],
-  mountain: ["Гора / возвышенность", "#c7946a"], water: ["Вода", "#92c9f6"],
-  road: ["Дорога", "#c9b7ed"], railway: ["Железная дорога (рельсы)", "#c6cbd5"], buildings: ["Застройка", "#edaeae"],
+  mountain: ["Гора / возвышенность (архив)", "#c7946a"], water: ["Вода", "#92c9f6"],
+  road: ["Дорога / железная дорога", "#c9b7ed"], railway: ["Дорога / железная дорога", "#c9b7ed"], buildings: ["Застройка", "#edaeae"],
 };
 const REVIEW_COLOR = "#ff8b7f";
 const SELECTION_COLOR = "#c0d7ff";
@@ -19,6 +19,7 @@ const UNDO_LIMIT = 40;
 const ROAD_VERTEX_LIMIT = 96;
 const geometry = typeof document === "undefined" ? require("./geometry.js") : annotationGeometry;
 const masksVisibility = label => label === "cloud" || label === "cloud_shadow";
+const displayLabel = label => label === "railway" ? "road" : label;
 const usesDefaultMarker = label => label === "road" || label === "railway";
 const isMarkerLabel = label => usesDefaultMarker(label) || label === "water";
 const validPoint = (point, size) => Array.isArray(point) && point.length === 2 &&
@@ -524,7 +525,8 @@ function start(catalog, role, training = null, web = null) {
     const rows = $("classAreas");
     rows.replaceChildren();
     try {
-      sceneCoverage = geometry.coverage(entry.polygons, size);
+      sceneCoverage = geometry.coverage(entry.polygons.map(item =>
+        item.label === "railway" ? { ...item, label: "road" } : item), size);
     } catch (_) {
       sceneCoverage = null;
     }
@@ -754,6 +756,7 @@ function start(catalog, role, training = null, web = null) {
 
   function draw() {
     if (web?.feedbackOnly) refreshFeedbackPicker();
+    if (!edit && $("kind").value === "mountain") $("kind").value = "field";
     $("kind").style.color = LABELS[$("kind").value][1];
     $("undoAction").disabled = Boolean(readOnly || drag || !(suggestion || drawing.length || edit?.history.length || history.get(activeId())?.length));
     $("redoAction").disabled = Boolean(readOnly || drag || suggestion || !canRedo());
@@ -854,12 +857,12 @@ function start(catalog, role, training = null, web = null) {
     active().polygons.forEach((item, at) => {
       if (at === selected || edit?.removed.has(at)) return;
       const queued = deletionSelection.has(at);
-      const highlighted = activeCategory === item.label;
+      const highlighted = activeCategory === displayLabel(item.label);
       const color = queued ? "#ff8277" : highlighted ? "#ffdb70" : LABELS[item.label][1];
       trace(item.points, color, !item.stroke_width, item.stroke_width, false, item.holes, queued || highlighted);
     });
     const focus = edit?.contour || active().polygons[selected];
-    if (focus) trace(focus.points, activeCategory === focus.label ? "#ffdb70" : SELECTION_COLOR,
+    if (focus) trace(focus.points, activeCategory === displayLabel(focus.label) ? "#ffdb70" : SELECTION_COLOR,
       !focus.stroke_width, focus.stroke_width, Boolean(edit), focus.holes, true);
     if ($("showReviewMarks").checked) {
       marks.forEach((points, index) => drawReviewMark(points, markWidths?.[index], markKinds?.[index]));
@@ -1062,7 +1065,7 @@ function start(catalog, role, training = null, web = null) {
       contour = simplifyContour(contour, size, neighboringContours(at), 0.9);
     }
     edit = { index: at, contour, vertex: null, history: [], redo: [], removed: new Set() };
-    $("kind").value = contour.label;
+    $("kind").value = displayLabel(contour.label);
     $("clipped").checked = contour.clipped;
     if (contour.stroke_width) $("width").value = String(contour.stroke_width);
   }
@@ -1170,7 +1173,7 @@ function start(catalog, role, training = null, web = null) {
       remember(redo ? edit.history : edit.redo, { contour: structuredClone(edit.contour), removed: edit.removed }, false);
       Object.assign(edit, fromEdit.pop());
       edit.vertex = null;
-      $("kind").value = edit.contour.label;
+      $("kind").value = displayLabel(edit.contour.label);
       $("clipped").checked = edit.contour.clipped;
       if (edit.contour.stroke_width) $("width").value = String(edit.contour.stroke_width);
       message(messageText); draw();
@@ -1716,7 +1719,7 @@ function start(catalog, role, training = null, web = null) {
   for (const choice of $("kind").options) {
     choice.textContent = "■ " + choice.textContent;
     choice.style.color = LABELS[choice.value][1];
-    $("holeFillKind").append(choice.cloneNode(true));
+    if (!choice.disabled) $("holeFillKind").append(choice.cloneNode(true));
   }
   $("fillHoleNow").onchange = draw;
   $("holeFillKind").onchange = event => { event.target.style.color = LABELS[event.target.value]?.[1] ?? ""; };
@@ -1737,7 +1740,7 @@ function start(catalog, role, training = null, web = null) {
   });
   $("kind").onchange = () => {
     regionRequest = null;
-    if (edit && edit.contour.label !== $("kind").value) {
+    if (edit && displayLabel(edit.contour.label) !== $("kind").value) {
       rememberEdit();
       edit.contour.label = $("kind").value;
     } else if (!edit && mode === "draw" && !copyingHole && usesDefaultMarker($("kind").value)) {

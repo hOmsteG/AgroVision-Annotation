@@ -241,6 +241,38 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
     }
     if (user.change_password) throw new Problem(403, 'Сначала смени временный пароль.');
 
+    if (section === 'training-archive') {
+      if (user.role !== 'admin') throw new Problem(403, 'Архив доступен администратору.');
+      if (method !== 'GET') throw new Problem(405, 'Метод недоступен.');
+      const folder = path.join(runtime, 'training-archive');
+      const index = path.join(folder, 'index.json');
+      if (!fs.existsSync(index)) {
+        if (!id) return json(response, { items: [], total: 0 });
+        throw new Problem(404, 'Снимок не найден.');
+      }
+      const archive = JSON.parse(fs.readFileSync(index, 'utf8'));
+      const scenes = archive.scenes;
+      if (!id) {
+        const query = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 120);
+        const role = url.searchParams.get('role') || '';
+        if (role && !['train', 'validation', 'test'].includes(role)) throw new Problem(400, 'Неверная роль снимка.');
+        const page = Number(url.searchParams.get('page') || 0);
+        if (!Number.isSafeInteger(page) || page < 0 || page > 10000) throw new Problem(400, 'Неверная страница архива.');
+        const roles = scene => scene.roles ?? ['train'];
+        const found = scenes.filter(scene => (!role || roles(scene).includes(role)) &&
+          [scene.name, scene.collection, ...scene.runs].some(value => value.toLowerCase().includes(query)));
+        const counts = Object.fromEntries(['train', 'validation', 'test'].map(role =>
+          [role, new Set(scenes.filter(scene => roles(scene).includes(role)).map(scene => scene.name)).size]));
+        counts.scenes = new Set(scenes.map(scene => scene.name)).size;
+        if (Number.isSafeInteger(archive.grids)) counts.grids = archive.grids;
+        if (Number.isSafeInteger(archive.training_grids)) counts.training_grids = archive.training_grids;
+        return json(response, { items: found.slice(page * 30, (page + 1) * 30), total: found.length, counts });
+      }
+      if (!/^[a-f0-9]{32}$/.test(id) || !['original', 'annotated'].includes(action) || asset ||
+          !scenes.some(scene => scene.id === id)) throw new Problem(404, 'Снимок не найден.');
+      return serve(response, path.join(folder, id, action + '.jpg'));
+    }
+
     if (section === 'payouts' && ['annotator', 'admin'].includes(user.role)) {
       if (!id && method === 'GET') return json(response, payouts.list(user));
       if (!id && method === 'POST' && user.role === 'annotator') {

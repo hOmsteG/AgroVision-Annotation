@@ -24,9 +24,8 @@ def editor_controls(html, prefix):
     html = change(html, [
         ('<option value="trees">Лес или лесополоса</option>',
          '<option value="trees">Лес или лесополоса</option><option value="meadow">Луг / поляна</option>'
-         '<option value="mountain">Гора / возвышенность</option>'),
-        ('<option value="road">Дорога</option>',
-         '<option value="road">Дорога</option><option value="railway">Железная дорога (рельсы)</option>'),
+         '<option value="mountain" hidden disabled>Гора / возвышенность (архив)</option>'),
+        ('<option value="road">Дорога</option>', '<option value="road">Дорога / железная дорога</option>'),
         ('</head>', f'  <link rel="stylesheet" href="{prefix}interactions.css">\n</head>'),
         ('<option value="200">200%</option></select>',
          '<option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="500">500%</option></select>'),
@@ -486,8 +485,8 @@ def sync(checkout, root):
          '''    if (!qualifies(entry, size)) {
       message("На снимке без полей нужно покрыть не менее 90% кадра или отметить, что полей не видно.", true); return;'''),
         ('trees: ["Лес", "#92ceb9"],', 'trees: ["Лес", "#92ceb9"], meadow: ["Луг / поляна", "#bbdb7c"],\n'
-         '  mountain: ["Гора / возвышенность", "#c7946a"],'),
-        ('road: ["Дорога", "#c9b7ed"],', 'road: ["Дорога", "#c9b7ed"], railway: ["Железная дорога (рельсы)", "#c6cbd5"],'),
+         '  mountain: ["Гора / возвышенность (архив)", "#c7946a"],'),
+        ('road: ["Дорога", "#c9b7ed"],', 'road: ["Дорога / железная дорога", "#c9b7ed"], railway: ["Дорога / железная дорога", "#c9b7ed"],'),
         ('const isMarkerLabel = label => label === "road" || label === "water";',
          'const usesDefaultMarker = label => label === "road" || label === "railway";\n'
          'const isMarkerLabel = label => usesDefaultMarker(label) || label === "water";'),
@@ -1092,7 +1091,25 @@ def sync(checkout, root):
     ])
     src = src.replace('draftHistory.length = 0;', 'draftHistory.length = draftRedo.length = 0;')
     src = src.replace('history.delete(id);', 'history.delete(id); redoHistory.delete(id);')
-    write(target / 'annotation.js', deletion_tools(review_tools(src)))
+    src = deletion_tools(review_tools(src))
+    src = change(src, [
+        ('const masksVisibility = label => label === "cloud" || label === "cloud_shadow";',
+         'const masksVisibility = label => label === "cloud" || label === "cloud_shadow";\n'
+         'const displayLabel = label => label === "railway" ? "road" : label;'),
+        ('sceneCoverage = geometry.coverage(entry.polygons, size);',
+         'sceneCoverage = geometry.coverage(entry.polygons.map(item =>\n'
+         '        item.label === "railway" ? { ...item, label: "road" } : item), size);'),
+        ('if (web?.feedbackOnly) refreshFeedbackPicker();\n    $("kind").style.color',
+         'if (web?.feedbackOnly) refreshFeedbackPicker();\n'
+         '    if (!edit && $("kind").value === "mountain") $("kind").value = "field";\n    $("kind").style.color'),
+        ('activeCategory === item.label', 'activeCategory === displayLabel(item.label)'),
+        ('activeCategory === focus.label', 'activeCategory === displayLabel(focus.label)'),
+        ('$("kind").value = contour.label;', '$("kind").value = displayLabel(contour.label);'),
+        ('$("kind").value = edit.contour.label;', '$("kind").value = displayLabel(edit.contour.label);'),
+        ('$("holeFillKind").append(choice.cloneNode(true));', 'if (!choice.disabled) $("holeFillKind").append(choice.cloneNode(true));'),
+        ('edit.contour.label !== $("kind").value', 'displayLabel(edit.contour.label) !== $("kind").value'),
+    ])
+    write(target / 'annotation.js', src)
     outer = (editor / 'Разметка.html').read_text(encoding='utf-8')
     outer = change(outer, [
         ('<script src="catalog.js"></script>', '<script src="../load-editor.js"></script>'),
@@ -1176,6 +1193,7 @@ def sync(checkout, root):
       feedback.push("Отметь, что на снимке нет видимых полей.");
     }'''),
     ])
+    checker = checker.replace('road: "Дорога"', 'road: "Дорога / железная дорога"')
     write(root / 'server/grade.cjs', checker)
     fingerprint = checker.split('  function fingerprint(entry) {', 1)[1].split('\n  }', 1)[0]
     write(guard, 'const trainingGrade = { fingerprint(entry) {' + fingerprint + '\n} };\n')
@@ -1183,6 +1201,9 @@ def sync(checkout, root):
     private_runtime = root / 'runtime'
     private_runtime.mkdir(exist_ok=True)
     course = json.loads(course_source.read_text(encoding='utf-8'))
+    for lesson in course['lessons']:
+        lesson['steps'] = [step.replace('«Дорога»', '«Дорога / железная дорога»')
+                           for step in lesson['steps']]
     scene_without_fields = next(lesson for lesson in course['lessons'] if lesson['id'] == 'T06')
     scene_without_fields.pop('saveRoundTrip', None)
     scene_without_fields.update(title='Снимок без видимых полей',

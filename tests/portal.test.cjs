@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createServer, annotationBundle } = require('../server/server.cjs');
 
 const contour = { label: 'field', clipped: false, points: [[10, 10], [190, 10], [190, 190], [10, 190]] };
@@ -20,6 +23,45 @@ const groups = [meta('01-01', 'S001'), workGroup, meta('01-03', 'S021'), meta('0
 const catalog = { groups, quick: { id: 'beta', frames: {}, tasks: [{ id: 'q1', scene: 'X', kind: 'cover', box: [1, 1, 10, 10] }] } };
 const course = { id: 'course', lessons: [{ id: 'T01', title: 'Поле', expected: [contour] }] };
 const password = 'test-portal-passphrase';
+
+test('the private training archive returns image pairs and separates training and validation', async () => {
+  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'agrovision-archive-test-'));
+  const folder = path.join(runtime, 'training-archive');
+  const id = 'a'.repeat(32);
+  fs.mkdirSync(path.join(folder, id), { recursive: true });
+  fs.writeFileSync(path.join(folder, id, 'original.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  fs.writeFileSync(path.join(folder, id, 'annotated.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  fs.writeFileSync(path.join(folder, 'index.json'), JSON.stringify({ scenes: [
+    { id, name: 'S401', collection: 'manual', runs: ['fit'], roles: ['train'] },
+    { id: 'b'.repeat(32), name: 'S402', collection: 'manual', runs: ['fit'], roles: ['validation'] },
+  ] }));
+  const { server, store } = createServer({ runtime, catalog, course, database: ':memory:' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+  try {
+    store.addUser({ login: 'admin', name: 'Admin', role: 'admin' }, password);
+    const login = await fetch(base + 'login', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'admin', password }) });
+    const { token } = await login.json();
+    const headers = { Authorization: 'Bearer ' + token };
+    const result = await (await fetch(base + 'training-archive?role=validation', { headers })).json();
+    assert.equal(result.total, 1);
+    assert.deepEqual(result.counts, { scenes: 2, train: 1, validation: 1, test: 0 });
+    assert.equal(result.items[0].name, 'S402');
+    assert.equal((await fetch(base + 'training-archive/' + id + '/original')).status, 401);
+    for (const kind of ['original', 'annotated']) {
+      const response = await fetch(base + 'training-archive/' + id + '/' + kind, { headers });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/jpeg');
+      assert.equal((await response.arrayBuffer()).byteLength, 4);
+    }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    fs.rmSync(runtime, { recursive: true, force: true });
+  }
+});
 
 test('training, exclusive groups, drafts and review through the authenticated API', async () => {
   const { server, store } = createServer({ runtime: '.', catalog, course, database: ':memory:', origins: ['https://example.test'] });
@@ -56,6 +98,10 @@ test('training, exclusive groups, drafts and review through the authenticated AP
     await call('groups', { status: 401 });
     await call('groups', { token: admin, headers: { Origin: 'https://other.test' }, status: 403 });
     await call('accounts', { token: worker, status: 404 });
+    await call('training-archive', { status: 401 });
+    await call('training-archive', { token: worker, status: 403 });
+    await call('training-archive', { token: supervisor, status: 403 });
+    assert.deepEqual(await call('training-archive', { token: admin }), { items: [], total: 0 });
     await call('groups/01-01/claim', { token: worker, method: 'POST', status: 403 });
     await call('quick', { token: worker, status: 403 });
     await call('training', { token: worker, method: 'POST', body: { annotations: {} }, status: 400 });
