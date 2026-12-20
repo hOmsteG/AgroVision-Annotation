@@ -112,6 +112,13 @@ def export(archive, output):
                     result.save(temporary, format="JPEG", quality=88, subsampling=0)
                     temporary.replace(path)
                 revision.touch()
+            thumbnail = folder / "thumbnail.jpg"
+            if not thumbnail.is_file() or thumbnail.stat().st_mtime_ns < paths[1].stat().st_mtime_ns:
+                with Image.open(paths[1]) as small:
+                    small.thumbnail((240, 240), Image.Resampling.LANCZOS)
+                    temporary = thumbnail.with_suffix(".part")
+                    small.save(temporary, format="JPEG", quality=79)
+                    temporary.replace(thumbnail)
             index.append(dict(id=key, name=scene["id"], collection=source["collection"],
                               date=source.get("date"), runs=sorted(history["runs"]),
                               roles=sorted(history["roles"])))

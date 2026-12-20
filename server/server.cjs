@@ -255,22 +255,25 @@ function createServer({ runtime, origins = [], catalog: suppliedCatalog, course:
       if (!id) {
         const query = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 120);
         const role = url.searchParams.get('role') || '';
+        const collection = url.searchParams.get('collection') || '';
         if (role && !['train', 'validation', 'test'].includes(role)) throw new Problem(400, 'Неверная роль снимка.');
         const page = Number(url.searchParams.get('page') || 0);
         if (!Number.isSafeInteger(page) || page < 0 || page > 10000) throw new Problem(400, 'Неверная страница архива.');
         const roles = scene => scene.roles ?? ['train'];
-        const found = scenes.filter(scene => (!role || roles(scene).includes(role)) &&
+        const found = scenes.filter(scene => (!role || roles(scene).includes(role)) && (!collection || scene.collection === collection) &&
           [scene.name, scene.collection, ...scene.runs].some(value => value.toLowerCase().includes(query)));
         const counts = Object.fromEntries(['train', 'validation', 'test'].map(role =>
           [role, new Set(scenes.filter(scene => roles(scene).includes(role)).map(scene => scene.name)).size]));
         counts.scenes = new Set(scenes.map(scene => scene.name)).size;
         if (Number.isSafeInteger(archive.grids)) counts.grids = archive.grids;
         if (Number.isSafeInteger(archive.training_grids)) counts.training_grids = archive.training_grids;
-        return json(response, { items: found.slice(page * 30, (page + 1) * 30), total: found.length, counts });
+        const collections = [...new Set(scenes.map(scene => scene.collection))].sort();
+        return json(response, { items: found.slice(page * 30, (page + 1) * 30), total: found.length, counts, collections });
       }
-      if (!/^[a-f0-9]{32}$/.test(id) || !['original', 'annotated'].includes(action) || asset ||
+      if (!/^[a-f0-9]{32}$/.test(id) || !['original', 'annotated', 'thumbnail'].includes(action) || asset ||
           !scenes.some(scene => scene.id === id)) throw new Problem(404, 'Снимок не найден.');
-      return serve(response, path.join(folder, id, action + '.jpg'));
+      const image = path.join(folder, id, action + '.jpg');
+      return serve(response, action === 'thumbnail' && !fs.existsSync(image) ? path.join(folder, id, 'annotated.jpg') : image);
     }
 
     if (section === 'payouts' && ['annotator', 'admin'].includes(user.role)) {

@@ -14,7 +14,7 @@ const adminGroupFilters = {
 const apiBase = window.AGRO_API;
 const sessionKey = 'agrovision-annotation/session/' + apiBase;
 const formatSeeds = new Intl.NumberFormat('ru-RU');
-let token = '', user, tab = '', editor, noticeTimer, notices = [], navigation = 0, activeGroupLimit = 5;
+let token = '', user, tab = '', editor, archiveView, noticeTimer, notices = [], navigation = 0, activeGroupLimit = 5;
 const configured = typeof apiBase === 'string' && (apiBase === '' && ['localhost', '127.0.0.1'].includes(location.hostname) ||
   apiBase.startsWith('https://'));
 
@@ -34,12 +34,12 @@ function notice(message, error = false) {
   if (message) noticeTimer = setTimeout(() => notice(''), error ? 8000 : 4500);
 }
 
-async function send(path, method = 'GET', data, raw = false, keepalive = false) {
+async function send(path, method = 'GET', data, raw = false, keepalive = false, signal) {
   if (!configured) throw new Error('Сервер сайта ещё не подключён.');
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (data !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(apiBase + path, { method, headers, keepalive, body: data === undefined ? undefined : JSON.stringify(data) });
+  const response = await fetch(apiBase + path, { method, headers, keepalive, signal, body: data === undefined ? undefined : JSON.stringify(data) });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw Object.assign(new Error(payload.error || 'Сервер вернул ошибку ' + response.status + '.'), { status: response.status });
@@ -643,99 +643,21 @@ function showAccounts(accounts) {
   }
 }
 
-async function showArchive(context) {
-  pane('Архив обучения');
-  const search = node('input');
-  search.type = 'search';
-  search.placeholder = 'Снимок, набор или обучение';
-  search.setAttribute('aria-label', search.placeholder);
-  const form = node('form', '', 'archive-search');
-  const role = node('select');
-  role.setAttribute('aria-label', 'Роль снимка');
-  for (const [value, name] of [['', 'Все снимки'], ['train', 'Обучение'], ['validation', 'Проверка'], ['test', 'Независимый тест']]) {
-    role.append(new Option(name, value));
-  }
-  role.onchange = () => void list(0).catch(error => notice(error.message, true));
-  form.append(search, role, button('Найти', () => list(0)));
-  form.onsubmit = event => { event.preventDefault(); void list(0).catch(error => notice(error.message, true)); };
-  const contents = node('section');
-  const statistics = node('p', '', 'muted');
-  $('main').append(statistics, form, contents);
-  let revision = 0;
-  let selected = null;
-  let openRevision = 0;
-  async function list(page) {
-    const current = ++revision;
-    ++openRevision;
-    selected?.close();
-    const params = new URLSearchParams({ page: String(page), q: search.value, role: role.value });
-    const data = await send('/api/training-archive?' + params);
-    if (navigation !== context || revision !== current) return;
-    if (data.counts) {
-      const c = data.counts;
-      statistics.textContent = `Снимков ${c.scenes} · Обучение ${c.train} · Проверка ${c.validation} · Тест ${c.test}`;
-      if (Number.isInteger(c.grids)) statistics.textContent += ` · Уникальных сеток ${c.grids} (${c.training_grids} в обучении)`;
-    }
-    contents.replaceChildren();
-    if (!data.total) { contents.append(node('p', 'Снимки не найдены.', 'muted')); return; }
-    for (const scene of data.items) {
-      const roleNames = { train: 'Обучение', validation: 'Проверка', test: 'Независимый тест' };
-      const detail = [scene.collection, scene.date, (scene.roles ?? ['train']).map(r => roleNames[r]).join(', '),
-        scene.runs.join(', ')].filter(Boolean).join(' · ');
-      contents.append(tile(scene.name, detail, [button('Сравнить', () => compare(scene))]));
-    }
-    const actions = node('div', '', 'actions archive-pages');
-    const back = button('Назад', () => list(page - 1));
-    const next = button('Дальше', () => list(page + 1));
-    back.disabled = page === 0;
-    next.disabled = (page + 1) * 30 >= data.total;
-    actions.append(back, node('span', 'Страница ' + (page + 1) + ' из ' + Math.ceil(data.total / 30) + ' · ' + data.total + ' записей'), next);
-    contents.append(actions);
-  }
-  async function compare(scene) {
-    selected?.close();
-    const current = ++openRevision;
-    const versions = [['original', 'Исходный снимок'], ['annotated', 'С разметкой']];
-    const images = await Promise.all(versions.map(([kind]) => send('/api/training-archive/' + scene.id + '/' + kind, 'GET', undefined, true)));
-    if (navigation !== context || current !== openRevision) return;
-    const dialog = node('dialog', '', 'archive-dialog');
-    selected = dialog;
-    const title = node('h2', scene.name);
-    title.id = 'archive-image-title';
-    dialog.setAttribute('aria-labelledby', title.id);
-    const strip = node('div', '', 'archive-compare');
-    const urls = images.map(image => URL.createObjectURL(image));
-    for (const [i, [, label]] of versions.entries()) {
-      const figure = node('figure');
-      const picture = node('img');
-      picture.alt = label;
-      picture.src = urls[i];
-      figure.append(node('figcaption', label), picture);
-      strip.append(figure);
-    }
-    dialog.append(title, strip, button('Закрыть', () => dialog.close()));
-    dialog.addEventListener('close', () => {
-      for (const url of urls) URL.revokeObjectURL(url);
-      dialog.remove();
-      if (selected === dialog) selected = null;
-    }, { once: true });
-    $('main').append(dialog);
-    dialog.showModal();
-  }
-  await list(0);
-}
-
 async function go(page) {
   try {
-    $('main').querySelector('.archive-dialog[open]')?.close();
     if (editor) await editor.leave();
+    archiveView?.dispose();
+    archiveView = null;
     editor = null;
     window.agroEditor = window.agroQuick = null;
     const context = ++navigation;
     markTab(page);
     notice('');
     if (page === 'training') showTraining();
-    if (page === 'archive' && user.role === 'admin') await showArchive(context);
+    if (page === 'archive' && user.role === 'admin') {
+      pane('Архив обучения');
+      archiveView = createArchive($('main'), send, notice);
+    }
     if (page === 'quick') { pane('Быстрые вопросы', 'Открываем банк вопросов…'); await showQuick(context); }
     if (page === 'payouts') {
       const data = await send('/api/payouts');
@@ -788,6 +710,8 @@ $('logout').onclick = async () => {
     $('unread').hidden = true;
     $('notificationsButton').setAttribute('aria-label', 'Уведомления');
     editor = window.agroEditor = window.agroQuick = null;
+    archiveView?.dispose();
+    archiveView = null;
     $('main').replaceChildren();
     setUser(null);
   } catch (error) { notice(error.message, true); }

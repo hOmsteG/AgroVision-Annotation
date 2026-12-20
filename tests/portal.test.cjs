@@ -31,9 +31,10 @@ test('the private training archive returns image pairs and separates training an
   fs.mkdirSync(path.join(folder, id), { recursive: true });
   fs.writeFileSync(path.join(folder, id, 'original.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   fs.writeFileSync(path.join(folder, id, 'annotated.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  fs.writeFileSync(path.join(folder, id, 'thumbnail.jpg'), Buffer.from([0xff, 0xd8, 0, 0xff, 0xd9]));
   fs.writeFileSync(path.join(folder, 'index.json'), JSON.stringify({ scenes: [
     { id, name: 'S401', collection: 'manual', runs: ['fit'], roles: ['train'] },
-    { id: 'b'.repeat(32), name: 'S402', collection: 'manual', runs: ['fit'], roles: ['validation'] },
+    { id: 'b'.repeat(32), name: 'S402', collection: 'other', runs: ['fit'], roles: ['validation'] },
   ] }));
   const { server, store } = createServer({ runtime, catalog, course, database: ':memory:' });
   server.listen(0, '127.0.0.1');
@@ -49,7 +50,15 @@ test('the private training archive returns image pairs and separates training an
     assert.equal(result.total, 1);
     assert.deepEqual(result.counts, { scenes: 2, train: 1, validation: 1, test: 0 });
     assert.equal(result.items[0].name, 'S402');
+    assert.deepEqual(result.collections, ['manual', 'other']);
+    const manual = await (await fetch(base + 'training-archive?collection=manual', { headers })).json();
+    assert.equal(manual.total, 1);
+    assert.equal(manual.items[0].name, 'S401');
     assert.equal((await fetch(base + 'training-archive/' + id + '/original')).status, 401);
+    assert.equal((await fetch(base + 'training-archive/' + id + '/thumbnail')).status, 401);
+    const thumbnail = await fetch(base + 'training-archive/' + id + '/thumbnail', { headers });
+    assert.equal(thumbnail.status, 200);
+    assert.equal((await thumbnail.arrayBuffer()).byteLength, 5);
     for (const kind of ['original', 'annotated']) {
       const response = await fetch(base + 'training-archive/' + id + '/' + kind, { headers });
       assert.equal(response.status, 200);
